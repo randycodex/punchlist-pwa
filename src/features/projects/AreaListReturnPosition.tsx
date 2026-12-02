@@ -36,12 +36,6 @@ export default function AreaListReturnPosition({ projectId }: { projectId?: stri
       const card = Array.from(scroller.querySelectorAll<HTMLElement>('[data-area-id]'))
         .find((node) => node.dataset.areaId === areaId);
       if (!card) return;
-      // Reveal the visited unit while keeping other floors collapsed.
-      let ancestor = card.parentElement;
-      while (ancestor && ancestor !== scroller) {
-        if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
-        ancestor = ancestor.parentElement;
-      }
       if (!card.getClientRects().length) return;
       const bounds = scroller.getBoundingClientRect();
       const target = card.getBoundingClientRect();
@@ -53,7 +47,7 @@ export default function AreaListReturnPosition({ projectId }: { projectId?: stri
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => { frame = requestAnimationFrame(restore); });
     }
-    observer.observe(scroller, { childList: true, subtree: true });
+    observer.observe(scroller, { childList: true, subtree: true, attributeFilter: ['hidden'] });
     scroller.addEventListener('wheel', stopForUser, { passive: true });
     scroller.addEventListener('touchstart', stopForUser, { passive: true });
     scroller.addEventListener('keydown', stopForUser);

@@ -2,12 +2,14 @@
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Square, SquareCheck, SquareMinus } from 'lucide-react';
+import { readAreaReturnTarget } from '@/lib/areaReturnPosition';
 import { AREA_TYPE_DEFINITIONS, getAreaGroupKey, type AreaGroupKey } from '@/lib/areas';
 import { getAreaStats, type Area, type Project } from '@/types';
 import { formatFloorLabel, getAreaFloor, getProjectFloorLevels, groupAreasByFloor, type UnitFloorNumbering } from '@/lib/unitFloors';
 import { shouldRenderAreaGroup } from './areaListView';
 
 type AreaGroupListProps = {
+  projectId?: string;
   unitFloorNumbering?: UnitFloorNumbering;
   projectLevelRange?: Pick<Project, 'facadeLevelStart' | 'facadeLevelEnd'> | null;
   areas: Area[];
@@ -33,8 +35,8 @@ function getDisplayGroupKey(area: Area): AreaGroupKey {
 }
 
 function FloorAreaGroup({
-  floor, areas, renderArea, selectedAreaIds, onSelectAreas, showFloorSelection,
-}: Pick<AreaGroupListProps, 'areas' | 'renderArea' | 'selectedAreaIds' | 'onSelectAreas' | 'showFloorSelection'> & {
+  projectId, floor, areas, renderArea, selectedAreaIds, onSelectAreas, showFloorSelection,
+}: Pick<AreaGroupListProps, 'projectId' | 'areas' | 'renderArea' | 'selectedAreaIds' | 'onSelectAreas' | 'showFloorSelection'> & {
   floor: string | null;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -45,6 +47,14 @@ function FloorAreaGroup({
   const allSelected = areas.length > 0 && selectedCount === areas.length;
   const SelectionIcon = allSelected ? SquareCheck : selectedCount > 0 ? SquareMinus : Square;
   const Chevron = expanded ? ChevronDown : ChevronRight;
+
+  useEffect(() => {
+    if (!projectId) return;
+    const areaId = readAreaReturnTarget(projectId);
+    if (!areaId || !areas.some((area) => area.id === areaId)) return;
+    const frame = requestAnimationFrame(() => setExpanded(true));
+    return () => cancelAnimationFrame(frame);
+  }, [projectId, areas]);
 
   return (
     <div className={`inspection-location-surface overflow-hidden rounded-[1.7rem] ${selectedCount ? 'ring-2 ring-orange-500/70' : ''}`}>
@@ -94,7 +104,7 @@ function FloorAreaGroup({
 }
 
 export default function AreaGroupList({
-  areas, renderArea, unitFloorNumbering, projectLevelRange, selectedAreaIds, onSelectAreas, showFloorSelection,
+  projectId, areas, renderArea, unitFloorNumbering, projectLevelRange, selectedAreaIds, onSelectAreas, showFloorSelection,
 }: AreaGroupListProps) {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<AreaGroupKey>>(new Set());
   const projectFloorLevels = getProjectFloorLevels(projectLevelRange);
@@ -122,6 +132,23 @@ export default function AreaGroupList({
   const areAllGroupsCollapsed = expandableGroupKeys.length > 0 &&
     expandableGroupKeys.every((key) => collapsedGroups.has(key));
   const expandableGroupKeySignature = expandableGroupKeys.join(',');
+
+  useEffect(() => {
+    if (!projectId) return;
+    const areaId = readAreaReturnTarget(projectId);
+    const area = areaId ? areas.find((entry) => entry.id === areaId) : undefined;
+    if (!area) return;
+    const groupKey = getDisplayGroupKey(area);
+    const frame = requestAnimationFrame(() => {
+      setCollapsedGroups((current) => {
+        if (!current.has(groupKey)) return current;
+        const next = new Set(current);
+        next.delete(groupKey);
+        return next;
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [projectId, areas]);
 
   useEffect(() => {
     const groupKeys = expandableGroupKeySignature
@@ -209,6 +236,7 @@ export default function AreaGroupList({
                 {group.key === 'units' ? groupAreasByFloor(groupedAreas, unitFloorNumbering, projectLevelRange).map(({ floor, areas: floorAreas }) => (
                   <FloorAreaGroup
                     key={floor ?? '__unknown'}
+                    projectId={projectId}
                     floor={floor}
                     areas={floorAreas}
                     renderArea={renderArea}
