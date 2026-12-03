@@ -5,6 +5,9 @@ import { applyTemplateToArea } from '@/lib/template';
 import { getAreaStats } from '@/types';
 import { getNextListSortOption } from '@/components/ListSortMenu';
 import {
+  compareAreasByUpdatedAt,
+  getAreaUpdatedAt,
+  getAreaViewModeForSort,
   getSortForAreaViewMode,
   hasRepeatedAreaGroups,
   shouldRenderAreaGroup,
@@ -116,11 +119,42 @@ describe('area list and checklist enhancements', () => {
     expect(getNextListSortOption('date-oldest', 'date')).toBe('date-newest');
   });
 
-  it('defaults the flat area view to creation order and remembers each view sort', () => {
-    expect(getSortForAreaViewMode('all', null, null, 'issues')).toBe('date-oldest');
+  it('defaults the flat area view to newest updates and remembers each view sort', () => {
+    expect(getSortForAreaViewMode('all', null, null, 'issues')).toBe('date-newest');
+    expect(getSortForAreaViewMode('all', null, 'date-oldest', 'issues')).toBe('date-oldest');
     expect(getSortForAreaViewMode('all', 'issues', 'alphabetical-reverse', 'issues')).toBe('alphabetical-reverse');
     expect(getSortForAreaViewMode('grouped', 'issues-reverse', 'date-oldest', 'alphabetical')).toBe('issues-reverse');
     expect(getSortForAreaViewMode('grouped', null, 'date-oldest', 'alphabetical')).toBe('alphabetical');
+  });
+
+  it('shows one list for either date direction while retaining grouping for other sorts', () => {
+    expect(getAreaViewModeForSort('grouped', 'date-newest')).toBe('all');
+    expect(getAreaViewModeForSort('grouped', 'date-oldest')).toBe('all');
+    expect(getAreaViewModeForSort('grouped', 'alphabetical')).toBe('grouped');
+    expect(getAreaViewModeForSort('all', 'issues')).toBe('all');
+  });
+
+  it('sorts across floors and area types by the full update timestamp', () => {
+    const lowerUnit = createArea('project-1', 'Unit 2A', 0, { areaTypeKey: 'apartment_unit', areaNumber: '2A' });
+    const upperUnit = createArea('project-1', 'Unit 10A', 1, { areaTypeKey: 'apartment_unit', areaNumber: '10A' });
+    const facade = createArea('project-1', 'North Facade', 2, { areaTypeKey: 'facade' });
+    lowerUnit.createdAt = new Date('2026-12-01T09:00:00Z');
+    lowerUnit.updatedAt = new Date('2026-12-02T10:00:00Z');
+    upperUnit.createdAt = new Date('2026-11-30T09:00:00Z');
+    upperUnit.updatedAt = new Date('2026-12-03T10:00:00Z');
+    facade.createdAt = new Date('2026-11-29T09:00:00Z');
+    facade.updatedAt = new Date('2026-12-03T11:00:00Z');
+    const areas = [lowerUnit, upperUnit, facade];
+
+    expect([...areas].sort((a, b) => compareAreasByUpdatedAt(a, b, 'date-newest'))).toEqual([facade, upperUnit, lowerUnit]);
+    expect([...areas].sort((a, b) => compareAreasByUpdatedAt(a, b, 'date-oldest'))).toEqual([lowerUnit, upperUnit, facade]);
+  });
+
+  it('uses the creation timestamp when an area has no valid update timestamp', () => {
+    const area = createArea('project-1', 'Old Lobby', 0);
+    area.updatedAt = new Date(NaN);
+
+    expect(getAreaUpdatedAt(area)).toBe(area.createdAt);
   });
 
   it('sorts grouped units by their displayed unit number', () => {

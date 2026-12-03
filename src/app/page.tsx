@@ -81,6 +81,8 @@ import type { ListSortOption } from '@/components/ListSortMenu';
 import {
   ALL_AREA_SORT_STORAGE_KEY,
   AREA_VIEW_MODE_STORAGE_KEY,
+  compareAreasByUpdatedAt,
+  getAreaViewModeForSort,
   getSortForAreaViewMode,
   GROUPED_AREA_SORT_STORAGE_KEY,
   hasRepeatedAreaGroups,
@@ -1236,6 +1238,7 @@ export default function ProjectsPage() {
   }, [singleProject, activeAreas]);
 
   const showAreaUpdatedDate = isAreaDateSort(sortOption);
+  const displayedAreaViewMode = getAreaViewModeForSort(areaViewMode, sortOption);
   const sortedAreas = useMemo(() => {
     return [...activeAreas].sort((a, b) => {
       if (sortOption === 'alphabetical' || sortOption === 'alphabetical-reverse') {
@@ -1248,9 +1251,7 @@ export default function ProjectsPage() {
         if (issuesB !== issuesA) return sortOption === 'issues' ? issuesB - issuesA : issuesA - issuesB;
         return compareAreaNames(a, b);
       }
-      const direction = sortOption === 'date-newest' ? -1 : 1;
-      const dateDifference = (a.createdAt.getTime() - b.createdAt.getTime()) * direction;
-      return dateDifference || compareAreaNames(a, b);
+      return compareAreasByUpdatedAt(a, b, sortOption);
     });
   }, [activeAreas, areaMetrics, sortOption]);
   const visibleAreas = useMemo(
@@ -2822,7 +2823,7 @@ export default function ProjectsPage() {
           context: 'home',
           syncing,
           sortOption,
-          areaViewMode,
+          areaViewMode: displayedAreaViewMode,
           showTrash,
           canAddArea: !!singleProject,
           hasProjects: activeProjects.length > 0,
@@ -2851,7 +2852,7 @@ export default function ProjectsPage() {
     visibleAreas,
     showOnlyAreaIssues,
     sortOption,
-    areaViewMode,
+    displayedAreaViewMode,
     showTrash,
     singleProject,
     sharedUpdateProjectIds,
@@ -3247,7 +3248,7 @@ export default function ProjectsPage() {
           )
         ) : singleProjectMainView ? (
           <div className="mx-auto min-h-[calc(100%+1px)] w-full max-w-6xl">
-            {visibleAreas.length === 0 && (areaSearch.trim() || showOnlyAreaIssues || areaViewMode !== 'grouped' || !hasProjectFloorLevels(singleProject)) ? (
+            {visibleAreas.length === 0 && (areaSearch.trim() || showOnlyAreaIssues || displayedAreaViewMode !== 'grouped' || !hasProjectFloorLevels(singleProject)) ? (
               <div className="flex min-h-[50vh] items-center justify-center py-12">
                 <div className="empty-state-card w-full max-w-sm rounded-[1.9rem] p-8 text-center">
                   <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
@@ -3283,7 +3284,7 @@ export default function ProjectsPage() {
                 </div>
               </div>
             ) : (
-              areaViewMode === 'grouped' ? (
+              displayedAreaViewMode === 'grouped' ? (
                 <AreaGroupList projectId={singleProject.id} selectedAreaIds={selectedAreaIds} onSelectAreas={deleteMode ? selectAreaGroup : undefined} showFloorSelection={deleteMode && exportScope === 'selected-areas'} unitFloorNumbering={singleProject.unitFloorNumbering} projectLevelRange={areaSearch.trim() ? null : singleProject} areas={visibleAreas} renderArea={(area, nested) => {
                 const metric = areaMetrics.get(area.id);
                 const isSelected = selectedAreaIds.has(area.id);

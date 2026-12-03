@@ -1,5 +1,5 @@
 import type { ListSortOption } from '@/components/ListSortMenu';
-import { getAreaGroupKey, type AreaGroupKey } from '@/lib/areas';
+import { compareAreaNames, getAreaGroupKey, type AreaGroupKey } from '@/lib/areas';
 import type { Area } from '@/types';
 
 export type AreaListViewMode = 'grouped' | 'all';
@@ -33,6 +33,22 @@ export function isAreaDateSort(value: string | null): boolean {
   return value === 'date-newest' || value === 'date-oldest';
 }
 
+export function getAreaViewModeForSort(mode: AreaListViewMode, sort: ListSortOption): AreaListViewMode {
+  return isAreaDateSort(sort) ? 'all' : mode;
+}
+
+export function getAreaUpdatedAt(area: Area): Date {
+  return area.updatedAt instanceof Date && Number.isFinite(area.updatedAt.getTime())
+    ? area.updatedAt
+    : area.createdAt;
+}
+
+export function compareAreasByUpdatedAt(a: Area, b: Area, sort: 'date-newest' | 'date-oldest'): number {
+  const direction = sort === 'date-newest' ? -1 : 1;
+  const dateDifference = (getAreaUpdatedAt(a).getTime() - getAreaUpdatedAt(b).getTime()) * direction;
+  return dateDifference || compareAreaNames(a, b);
+}
+
 export function getSortForAreaViewMode(
   mode: AreaListViewMode,
   savedGroupedSort: string | null,
@@ -40,7 +56,7 @@ export function getSortForAreaViewMode(
   fallbackGroupedSort: ListSortOption
 ): ListSortOption {
   if (mode === 'all') {
-    return isListSortOption(savedAllSort) ? savedAllSort : 'date-oldest';
+    return isListSortOption(savedAllSort) ? savedAllSort : 'date-newest';
   }
   return isListSortOption(savedGroupedSort) ? savedGroupedSort : fallbackGroupedSort;
 }

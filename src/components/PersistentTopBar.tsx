@@ -48,7 +48,7 @@ import AppMessageDialog from '@/components/AppMessageDialog';
 import AppConfirmDialog from '@/components/AppConfirmDialog';
 import ListSortMenu, { type ListSortOption } from '@/components/ListSortMenu';
 import AreaListViewToggle from '@/components/AreaListViewToggle';
-import type { AreaListViewMode } from '@/features/projects/areaListView';
+import { isAreaDateSort, type AreaListViewMode } from '@/features/projects/areaListView';
 import {
   Activity,
   ArchiveRestore,
@@ -921,6 +921,7 @@ export default function PersistentTopBar() {
                             {homeMenuState.isSingleProject && (
                               <AreaListViewToggle
                                 value={homeMenuState.areaViewMode}
+                                disabled={isAreaDateSort(homeMenuState.sortOption)}
                                 onChange={(mode) => dispatchHomeAction('area-view', undefined, mode)}
                               />
                             )}

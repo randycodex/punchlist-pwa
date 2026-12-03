@@ -1,6 +1,10 @@
+import type { Area } from '@/types';
+import { getAreaUpdatedAt } from './areaListView';
+
 const dateFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
-export default function AreaUpdatedDate({ updatedAt }: { updatedAt: Date }) {
+export default function AreaUpdatedDate({ area }: { area: Area }) {
+  const updatedAt = getAreaUpdatedAt(area);
   if (!Number.isFinite(updatedAt?.getTime())) return null;
 
   return (

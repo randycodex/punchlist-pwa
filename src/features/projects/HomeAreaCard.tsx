@@ -129,7 +129,7 @@ export const HomeAreaCard = memo(function HomeAreaCard({
               >
                 {displayName}
               </h3>
-              {showUpdatedDate && <AreaUpdatedDate updatedAt={area.updatedAt} />}
+              {showUpdatedDate && <AreaUpdatedDate area={area} />}
               {showOtherClaim && (
                 <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
                   <CollaborationAvatar
