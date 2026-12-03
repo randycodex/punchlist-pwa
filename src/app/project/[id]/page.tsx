@@ -86,6 +86,7 @@ import {
   getSortForAreaViewMode,
   GROUPED_AREA_SORT_STORAGE_KEY,
   hasRepeatedAreaGroups,
+  isAreaDateSort,
   isListSortOption,
   type AreaListViewMode,
 } from '@/features/projects/areaListView';
@@ -649,6 +650,7 @@ export default function ProjectDetailPage() {
     return metrics;
   }, [project, activeAreas]);
 
+  const showAreaUpdatedDate = isAreaDateSort(sortOption);
   const sortedAreas = useMemo(() => {
     return [...activeAreas].sort((a, b) => {
       if (sortOption === 'alphabetical' || sortOption === 'alphabetical-reverse') {
@@ -1726,6 +1728,7 @@ export default function ProjectDetailPage() {
                     projectId={project.id}
                     area={area}
                     displayName={areaDisplayNames.get(area.id) ?? area.name}
+                    showUpdatedDate={showAreaUpdatedDate}
                     metric={metric}
                     claimStatus={sharedAreaClaims.get(area.id)}
                     deleteMode={deleteMode}
@@ -1758,6 +1761,7 @@ export default function ProjectDetailPage() {
                       projectId={project.id}
                       area={area}
                       displayName={areaDisplayNames.get(area.id) ?? area.name}
+                      showUpdatedDate={showAreaUpdatedDate}
                       metric={metric}
                       claimStatus={sharedAreaClaims.get(area.id)}
                       deleteMode={deleteMode}

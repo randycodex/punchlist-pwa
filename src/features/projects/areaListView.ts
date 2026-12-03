@@ -26,7 +26,11 @@ export function hasRepeatedAreaGroups(areas: Area[]): boolean {
 export function isListSortOption(value: string | null): value is ListSortOption {
   return value === 'issues' || value === 'issues-reverse' ||
     value === 'alphabetical' || value === 'alphabetical-reverse' ||
-    value === 'date-newest' || value === 'date-oldest';
+    isAreaDateSort(value);
+}
+
+export function isAreaDateSort(value: string | null): boolean {
+  return value === 'date-newest' || value === 'date-oldest';
 }
 
 export function getSortForAreaViewMode(

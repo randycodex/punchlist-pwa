@@ -2,6 +2,7 @@
 
 import { AREA_LOCKING_ENABLED } from '@/lib/collaboration/areaLocking';
 
+import AreaUpdatedDate from './AreaUpdatedDate';
 import UnitPhotoDropTarget from './UnitPhotoDropTarget';
 import { useAppSettings } from '@/contexts/AppSettingsContext';
 import { memo } from 'react';
@@ -30,6 +31,7 @@ type HomeAreaCardProps = {
   project: Project;
   area: Area;
   displayName: string;
+  showUpdatedDate: boolean;
   metric?: HomeAreaCardMetrics;
   claimStatus?: HomeAreaClaimDisplay;
   showOnlyIssues: boolean;
@@ -47,6 +49,7 @@ export const HomeAreaCard = memo(function HomeAreaCard({
   project,
   area,
   displayName,
+  showUpdatedDate,
   metric,
   claimStatus,
   showOnlyIssues,
@@ -126,6 +129,7 @@ export const HomeAreaCard = memo(function HomeAreaCard({
               >
                 {displayName}
               </h3>
+              {showUpdatedDate && <AreaUpdatedDate updatedAt={area.updatedAt} />}
               {showOtherClaim && (
                 <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
                   <CollaborationAvatar
