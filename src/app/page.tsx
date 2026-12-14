@@ -76,7 +76,7 @@ import { HomeAreaCard,
 } from '@/features/projects/HomeAreaCard';
 import AreaGroupList from '@/features/projects/AreaGroupList';
 import { matchesAreaSearch } from '@/features/projects/areaSearch';
-import { getProjectFloorLevels, hasFloorGroupedAreas, hasProjectFloorLevels, normalizeFloorLabel } from '@/lib/unitFloors';
+import { getProjectAreaFloors, hasFloorGroupedAreas, hasProjectFloorLevels, normalizeFloorLabel } from '@/lib/unitFloors';
 import type { ListSortOption } from '@/components/ListSortMenu';
 import {
   ALL_AREA_SORT_STORAGE_KEY,
@@ -3686,7 +3686,7 @@ export default function ProjectsPage() {
         value={newAreaForm}
         recentAreaTypeKeys={recentAreaTypeKeys}
         facadeLevelOptions={facadeLevelOptions}
-        projectFloorLevels={getProjectFloorLevels(areaTargetProject)}
+        projectFloorLevels={showAddArea ? getProjectAreaFloors(areaTargetProject) : []}
         facadeElevationDrawings={areaTargetProject?.facadeElevationDrawings ?? []}
         enableFacadeLevelBatch
         onChange={setNewAreaForm}

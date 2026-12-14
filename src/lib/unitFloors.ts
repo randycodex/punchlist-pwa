@@ -1,6 +1,8 @@
 import type { Area, Project } from '@/types';
 import { isApartmentArea } from '@/lib/areas';
 
+const MAX_MANUAL_BATCH_FLOORS = 5_000;
+
 export type UnitFloorNumbering = 'prefix' | 'last-two-digits' | 'manual';
 
 export function parseUnitFloorNumbering(value: unknown): UnitFloorNumbering | undefined {
@@ -68,15 +70,19 @@ export function hasProjectFloorLevels(project?: Pick<Project, 'facadeLevelStart'
     && typeof end === 'number' && Number.isInteger(end);
 }
 
-export function getProjectFloorLevels(project?: Pick<Project, 'facadeLevelStart' | 'facadeLevelEnd'> | null): string[] {
-  if (!hasProjectFloorLevels(project)) return [];
+function getNumberedFloorRange(first: number, last: number): string[] {
   const levels: string[] = [];
-  const start = Math.min(project!.facadeLevelStart!, project!.facadeLevelEnd!);
-  const end = Math.max(project!.facadeLevelStart!, project!.facadeLevelEnd!);
+  const start = Math.min(first, last);
+  const end = Math.max(first, last);
   for (let level = start; level <= end; level += 1) {
     if (level !== 0) levels.push(String(level));
   }
-  return [...levels, 'Roof'];
+  return levels;
+}
+
+export function getProjectFloorLevels(project?: Pick<Project, 'facadeLevelStart' | 'facadeLevelEnd'> | null): string[] {
+  if (!hasProjectFloorLevels(project)) return [];
+  return [...getNumberedFloorRange(project!.facadeLevelStart!, project!.facadeLevelEnd!), 'Roof'];
 }
 
 export function groupAreasByFloor(
@@ -99,6 +105,36 @@ export function groupAreasByFloor(
     if (b === 'Roof') return -1;
     return a.localeCompare(b, undefined, { numeric: true });
   }).map(([floor, floorAreas]) => ({ floor, areas: floorAreas }));
+}
+
+export function getProjectAreaFloors(project?: Project | null): string[] {
+  if (!project) return [];
+  const activeAreas = project.areas.filter((area) => !area.deletedAt);
+  return groupAreasByFloor(activeAreas, project.unitFloorNumbering, project)
+    .flatMap(({ floor }) => floor === null ? [] : [floor]);
+}
+
+export function parseAreaBatchFloors(input: string): { floors: string[]; error?: string } {
+  const floors = new Set<string>();
+  for (const entry of input.split(/[,\n]/)) {
+    const label = entry.trim();
+    if (!label) continue;
+    if (label.length > 40) return { floors: [], error: 'Use floor labels of 40 characters or fewer.' };
+
+    const range = label.match(/^(-?\d+)\s*[-–]\s*(-?\d+)$/);
+    if (range) {
+      const first = Number(range[1]);
+      const last = Number(range[2]);
+      if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || Math.abs(first - last) >= MAX_MANUAL_BATCH_FLOORS) {
+        return { floors: [], error: 'Use whole-number ranges of up to 5,000 floors.' };
+      }
+      for (const floor of getNumberedFloorRange(first, last)) floors.add(floor);
+    } else {
+      floors.add(normalizeFloorLabel(label) ?? label);
+    }
+    if (floors.size > MAX_MANUAL_BATCH_FLOORS) return { floors: [], error: 'Enter up to 5,000 floors at a time.' };
+  }
+  return { floors: [...floors] };
 }
 
 export function hasFloorGroupedAreas(areas: Area[]): boolean {

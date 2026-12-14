@@ -78,7 +78,7 @@ import { AreaCard,
 import AreaGroupList from '@/features/projects/AreaGroupList';
 import { matchesAreaSearch } from '@/features/projects/areaSearch';
 import { formatTeamBackupImpact, type TeamBackupImpact } from '@/features/projects/teamBackupImpact';
-import { getProjectFloorLevels, hasFloorGroupedAreas, hasProjectFloorLevels, normalizeFloorLabel } from '@/lib/unitFloors';
+import { getProjectAreaFloors, hasFloorGroupedAreas, hasProjectFloorLevels, normalizeFloorLabel } from '@/lib/unitFloors';
 import type { ListSortOption } from '@/components/ListSortMenu';
 import {
   ALL_AREA_SORT_STORAGE_KEY,
@@ -1989,7 +1989,7 @@ export default function ProjectDetailPage() {
         value={newAreaForm}
         recentAreaTypeKeys={recentAreaTypeKeys}
         facadeLevelOptions={buildFacadeLevelOptions(project)}
-        projectFloorLevels={getProjectFloorLevels(project)}
+        projectFloorLevels={showAddArea ? getProjectAreaFloors(project) : []}
         facadeElevationDrawings={project?.facadeElevationDrawings ?? []}
         enableFacadeLevelBatch
         onChange={setNewAreaForm}

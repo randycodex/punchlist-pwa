@@ -15,6 +15,7 @@ import {
   type FacadeType,
 } from '@/lib/areas';
 import { parseBulkApartmentSchedule, MIN_BULK_APARTMENT_UNITS, MAX_BULK_APARTMENT_UNITS } from '@/lib/apartmentSchedule';
+import { formatFloorLabel, parseAreaBatchFloors } from '@/lib/unitFloors';
 import { ClipboardPaste, FileText, Upload, X } from 'lucide-react';
 
 const FACADE_LEVEL_CUSTOM_VALUE = '__custom__';
@@ -36,12 +37,6 @@ type BulkApartmentUnit = {
   id: string;
   unitType: ApartmentUnitType | '';
   areaNumber: string;
-};
-
-type BulkArea = {
-  id: number;
-  areaNumber: string;
-  unitFloor: string;
 };
 
 function createBulkApartmentUnit(): BulkApartmentUnit {
@@ -124,7 +119,8 @@ export default function AreaEditorModal({
   const [levelMode, setLevelMode] = useState('');
   const [elevationError, setElevationError] = useState('');
   const [creationMode, setCreationMode] = useState<'single' | 'multiple'>('single');
-  const [bulkAreas, setBulkAreas] = useState<BulkArea[]>([]);
+  const [selectedAreaFloors, setSelectedAreaFloors] = useState<string[]>([]);
+  const [manualAreaFloors, setManualAreaFloors] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [bulkUnitCount, setBulkUnitCount] = useState(String(MIN_BULK_APARTMENT_UNITS));
@@ -145,6 +141,7 @@ export default function AreaEditorModal({
   const bulkScheduleFileInputRef = useRef<HTMLInputElement | null>(null);
   const areaTypeId = useId();
   const floorOptionsId = useId();
+  const manualFloorsHelpId = useId();
   const orderedAreaTypes = useMemo(() => {
     const preferredOrder: AreaTypeKey[] = ['apartment_unit', 'custom'];
     const recentSet = new Set(recentAreaTypeKeys);
@@ -190,6 +187,16 @@ export default function AreaEditorModal({
   const isBulkApartmentCreation = isBulkCreation && isApartment;
   const isBulkAreaCreation = isBulkCreation && !isApartment;
   const showSingleAreaDetails = !selectedDefinition.requiresOrientation && !isBulkCreation;
+  const { floors: manualFloors, error: manualFloorsError } = parseAreaBatchFloors(manualAreaFloors);
+  const selectedAreaFloorSet = new Set(selectedAreaFloors);
+  const selectedProjectFloors = projectFloorLevels.filter((floor) => selectedAreaFloorSet.has(floor));
+  const allProjectFloorsSelected = selectedProjectFloors.length === projectFloorLevels.length;
+  const batchFloors = [...new Set([...selectedProjectFloors, ...manualFloors])];
+  let addLabel = submitLabel;
+  if (isBulkApartmentCreation) addLabel = `Add ${bulkApartmentUnits.length} Units`;
+  if (isBulkAreaCreation && batchFloors.length > 0) {
+    addLabel = batchFloors.length === 1 ? 'Add 1 Area' : `Add ${batchFloors.length} Areas`;
+  }
   const normalizedBulkUnitNumbers = bulkApartmentUnits.map((unit) => unit.areaNumber.trim().toLocaleLowerCase());
   const bulkUnitNumberCounts = new Map<string, number>();
   normalizedBulkUnitNumbers.forEach((unitNumber) => {
@@ -219,20 +226,6 @@ export default function AreaEditorModal({
     firstVisibleBulkUnitIndex,
     firstVisibleBulkUnitIndex + BULK_APARTMENT_PAGE_SIZE
   );
-
-  function handleCreationModeChange(mode: typeof creationMode) {
-    if (mode === 'multiple' && !isApartment && bulkAreas.length === 0) {
-      setBulkAreas([
-        { id: 1, areaNumber: value.areaNumber, unitFloor: value.unitFloor ?? '' },
-        { id: 2, areaNumber: '', unitFloor: '' },
-      ]);
-    }
-    setCreationMode(mode);
-  }
-
-  function updateBulkArea(id: number, patch: Partial<Omit<BulkArea, 'id'>>) {
-    setBulkAreas((current) => current.map((area) => (area.id === id ? { ...area, ...patch } : area)));
-  }
 
   function handleBulkUnitCountChange(nextValue: string) {
     const digitsOnly = nextValue.replace(/\D/g, '');
@@ -342,7 +335,12 @@ export default function AreaEditorModal({
         pendingElevationDrawing: null,
       }));
     } else if (isBulkAreaCreation) {
-      forms = bulkAreas.map(({ areaNumber, unitFloor }) => ({ ...value, areaNumber, unitFloor }));
+      if (manualFloorsError || !batchFloors.length) return;
+      forms = batchFloors.map((unitFloor) => ({
+        ...value,
+        areaNumber: formatFloorLabel(unitFloor),
+        unitFloor,
+      }));
     }
 
     setIsSubmitting(true);
@@ -434,7 +432,8 @@ export default function AreaEditorModal({
                   setLevelMode('');
                   setElevationError('');
                   setCreationMode('single');
-                  setBulkAreas([]);
+                  setSelectedAreaFloors([]);
+                  setManualAreaFloors('');
                   if (!keepsFacadeFields) {
                     setCustomFacadeTypeEnabled(false);
                     setCustomFacadeType('');
@@ -490,7 +489,7 @@ export default function AreaEditorModal({
                     <button
                       key={mode}
                       type="button"
-                      onClick={() => handleCreationModeChange(mode)}
+                      onClick={() => setCreationMode(mode)}
                       className={`rounded-[0.75rem] px-3 py-2 text-sm font-medium transition ${
                         selected
                           ? 'bg-white text-gray-900 shadow-sm dark:bg-white/[0.12] dark:text-white'
@@ -1056,59 +1055,57 @@ export default function AreaEditorModal({
 
           {isBulkAreaCreation && (
             <div className="space-y-3">
-              {bulkAreas.map((area, index) => (
-                <div key={area.id} className="rounded-[1rem] soft-control p-3">
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Area {index + 1}</span>
-                    {bulkAreas.length > 2 && (
-                      <button
-                        type="button"
-                        aria-label={`Remove area ${index + 1}`}
-                        onClick={() => setBulkAreas((current) => current.filter((entry) => entry.id !== area.id))}
-                        className="rounded-lg p-2 text-gray-500 transition hover:bg-black/[0.04] dark:text-gray-400 dark:hover:bg-white/[0.06]"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    )}
+              <p className="text-sm text-gray-500 dark:text-gray-400">Creates one area per floor.</p>
+              {projectFloorLevels.length > 0 && (
+                <fieldset className="min-w-0 space-y-2">
+                  <legend className="text-sm font-medium text-gray-700 dark:text-gray-300">Project floors</legend>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAreaFloors(allProjectFloorsSelected ? [] : projectFloorLevels)}
+                    className="rounded-xl soft-control px-3 py-2 text-sm font-medium text-gray-700 transition hover:bg-white dark:text-gray-300 dark:hover:bg-white/[0.08]"
+                  >
+                    {allProjectFloorsSelected ? 'Clear selection' : 'Select all floors'}
+                  </button>
+                  <div className="grid max-h-56 grid-cols-2 gap-1 overflow-y-auto rounded-[1rem] soft-control p-2">
+                    {projectFloorLevels.map((floor) => (
+                      <label key={floor} className="flex min-h-10 cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-sm text-gray-800 hover:bg-black/[0.04] dark:text-gray-200 dark:hover:bg-white/[0.06]">
+                        <input
+                          type="checkbox"
+                          checked={selectedAreaFloorSet.has(floor)}
+                          onChange={(event) => {
+                            const checked = event.target.checked;
+                            setSelectedAreaFloors((current) => checked
+                              ? [...current, floor]
+                              : current.filter((entry) => entry !== floor));
+                          }}
+                          className="h-4 w-4 shrink-0 accent-[var(--accent)]"
+                        />
+                        <span className="min-w-0 break-words">{formatFloorLabel(floor)}</span>
+                      </label>
+                    ))}
                   </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <label className="block text-sm text-gray-700 dark:text-gray-300">
-                      Number / label (optional)
-                      <input
-                        type="text"
-                        aria-label={`Area ${index + 1} number or label`}
-                        value={area.areaNumber}
-                        onChange={(event) => updateBulkArea(area.id, { areaNumber: event.target.value })}
-                        className="field-shell mt-1"
-                        placeholder="e.g., West Wing"
-                      />
-                    </label>
-                    <label className="block text-sm text-gray-700 dark:text-gray-300">
-                      Floor (optional)
-                      <input
-                        type="text"
-                        aria-label={`Area ${index + 1} floor`}
-                        list={floorOptionsId}
-                        value={area.unitFloor}
-                        maxLength={40}
-                        onChange={(event) => updateBulkArea(area.id, { unitFloor: event.target.value })}
-                        className="field-shell mt-1"
-                        placeholder="e.g., 3rd Floor"
-                      />
-                    </label>
-                  </div>
-                </div>
-              ))}
-              <button
-                type="button"
-                onClick={() => setBulkAreas((current) => [
-                  ...current,
-                  { id: current[current.length - 1].id + 1, areaNumber: '', unitFloor: '' },
-                ])}
-                className="w-full rounded-xl soft-control px-3 py-2 text-sm font-medium text-gray-700 transition hover:bg-white dark:text-gray-300 dark:hover:bg-white/[0.08]"
-              >
-                Add another area
-              </button>
+                </fieldset>
+              )}
+              <div>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {projectFloorLevels.length > 0 ? 'Other floors (optional)' : 'Floors'}
+                  <input
+                    type="text"
+                    value={manualAreaFloors}
+                    onChange={(event) => setManualAreaFloors(event.target.value)}
+                    className="field-shell mt-2"
+                    placeholder="e.g., 2-5, Roof"
+                    aria-describedby={manualFloorsHelpId}
+                    aria-invalid={Boolean(manualFloorsError)}
+                  />
+                </label>
+                <p
+                  id={manualFloorsHelpId}
+                  className={`mt-1 block text-xs ${manualFloorsError ? 'text-red-600 dark:text-red-300' : 'text-gray-500 dark:text-gray-400'}`}
+                >
+                  {manualFloorsError ?? 'Enter a floor range or separate floors with commas.'}
+                </p>
+              </div>
             </div>
           )}
 
@@ -1147,7 +1144,7 @@ export default function AreaEditorModal({
             </div>
           )}
 
-          {(showSingleAreaDetails || isBulkAreaCreation) && (
+          {showSingleAreaDetails && (
             <datalist id={floorOptionsId}>
               {projectFloorLevels.map((floor) => <option key={floor} value={floor} />)}
             </datalist>
@@ -1169,6 +1166,7 @@ export default function AreaEditorModal({
             disabled={
               isSubmitting || (isBulkApartmentCreation &&
                 (!isBulkUnitCountValid || hasIncompleteBulkApartmentUnits || hasDuplicateBulkApartmentUnits)) ||
+              (isBulkAreaCreation && (Boolean(manualFloorsError) || batchFloors.length === 0)) ||
               (!isBulkApartmentCreation && selectedDefinition.requiresUnitType && !value.unitType) ||
               (selectedDefinition.requiresOrientation && !value.unitType) ||
               (selectedDefinition.requiresOrientation &&
@@ -1186,7 +1184,7 @@ export default function AreaEditorModal({
             }
             className="flex-1 rounded-2xl bg-zinc-900 px-4 py-3 font-medium text-white transition hover:bg-black disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200"
           >
-            {isSubmitting ? 'Adding…' : isBulkApartmentCreation ? `Add ${bulkApartmentUnits.length} Units` : isBulkAreaCreation ? `Add ${bulkAreas.length} Areas` : submitLabel}
+            {isSubmitting ? 'Adding…' : addLabel}
           </button>
         </div>
       </div>

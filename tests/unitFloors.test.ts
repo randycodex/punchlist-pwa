@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { parseBulkApartmentSchedule } from '@/lib/apartmentSchedule';
 import { describe, expect, it } from 'vitest';
-import { formatFloorLabel, getAreaFloor, getProjectFloorLevels, getUnitFloor, groupAreasByFloor, groupUnitsByFloor, normalizeFloorLabel, parseUnitFloorNumbering } from '@/lib/unitFloors';
+import { formatFloorLabel, getAreaFloor, getProjectAreaFloors, getProjectFloorLevels, getUnitFloor, groupAreasByFloor, groupUnitsByFloor, normalizeFloorLabel, parseAreaBatchFloors, parseUnitFloorNumbering } from '@/lib/unitFloors';
 import { createArea, createProject } from '@/lib/db';
 import { createSharedProjectMetadataPayload, applySharedProjectMetadataSnapshot } from '@/lib/collaboration/sharedProjectMetadata';
 import { parseProjectPayload } from '@/lib/projectPayload';
@@ -65,6 +65,28 @@ describe('unit floors', () => {
     expect(formatFloorLabel('2')).toBe('Floor 2');
     expect(normalizeFloorLabel('Cellar')).toBe('-1');
     expect(normalizeFloorLabel('Cellar 2')).toBe('-2');
+  });
+  it('offers configured floors and floors from active areas for room batches', () => {
+    const project = createProject('Tower');
+    project.facadeLevelStart = 1;
+    project.facadeLevelEnd = 2;
+    project.unitFloorNumbering = 'last-two-digits';
+    project.areas = [
+      createArea(project.id, 'Unit - 302 - 1BR', 0, { areaTypeKey: 'apartment_unit', areaNumber: '302' }),
+      { ...createArea(project.id, 'Janitor', 1, { areaTypeKey: 'janitor' }), unitFloor: 'Cellar' },
+      { ...createArea(project.id, 'Refuse', 2, { areaTypeKey: 'refuse' }), unitFloor: '9', deletedAt: new Date() },
+      createArea(project.id, 'Janitor', 3, { areaTypeKey: 'janitor' }),
+    ];
+
+    expect(getProjectAreaFloors(project)).toEqual(['-1', '1', '2', '3', 'Roof']);
+    expect(getProjectAreaFloors({ ...project, facadeLevelStart: undefined, facadeLevelEnd: undefined })).toEqual(['-1', '3']);
+  });
+  it('normalizes and deduplicates manual floors and expands ranges using project level numbering', () => {
+    expect(parseAreaBatchFloors('Floor 2, -2–1, 2-4, roof, Cellar, Mezzanine').floors)
+      .toEqual(['2', '-2', '-1', '1', '3', '4', 'Roof', 'Mezzanine']);
+    expect(parseAreaBatchFloors('3-1').floors).toEqual(['1', '2', '3']);
+    expect(parseAreaBatchFloors(' , ').floors).toEqual([]);
+    expect(parseAreaBatchFloors('1-1000000')).toMatchObject({ floors: [], error: expect.any(String) });
   });
   it('keeps a large floor group in input order with the empty Roof above it', () => {
     const project = createProject('Large tower');
