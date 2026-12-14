@@ -16,7 +16,7 @@ import {
   type CheckpointCommentHistory,
 } from '@/features/inspection/checkpointCommentHistory';
 import { clearAreaReturnTarget, rememberAreaReturnTarget } from '@/lib/areaReturnPosition';
-import { getProjectFloorLevels, normalizeFloorLabel } from '@/lib/unitFloors';
+import { formatFloorLabel, getProjectFloorLevels, normalizeFloorLabel } from '@/lib/unitFloors';
 
 import { addCheckpointRule } from '@/lib/checkpointRules';
 
@@ -489,6 +489,10 @@ export default function AreaDetailPage() {
 
   useEffect(() => {
     setAreaForm(getAreaFormValue(area));
+    if (area && window.location.hash === '#edit') {
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+      setShowEditArea(true);
+    }
   }, [area]);
 
   useEffect(() => {
@@ -924,6 +928,7 @@ export default function AreaDetailPage() {
     const targetArea = project.areas.find((entry) => entry.id === area.id);
     if (!targetArea) return;
 
+    const originalForm = getAreaFormValue(targetArea);
     const originalTypeKey = targetArea.areaTypeKey;
     const originalUnitType = targetArea.unitType;
     const originalAreaNumber = targetArea.areaNumber;
@@ -933,21 +938,32 @@ export default function AreaDetailPage() {
     const originalFacadeLevel = originalFacadeLevels.join(',');
     const hadRecordedActivityBeforeTemplateChange = areaHasRecordedActivity(targetArea);
     let removedLocationsWithActivity: Area['locations'] = [];
-    const nextName = buildAreaName(areaForm);
+    const previousFloor = normalizeFloorLabel(originalUnitFloor);
+    const nextFloor = normalizeFloorLabel(areaForm.unitFloor);
+    let areaNumber = areaForm.areaNumber.trim();
+    if (previousFloor && previousFloor !== nextFloor && areaNumber === originalAreaNumber &&
+        areaForm.areaTypeKey !== 'apartment_unit' && areaForm.areaTypeKey !== 'facade') {
+      const prefix = formatFloorLabel(previousFloor);
+      if (areaNumber === prefix || areaNumber.startsWith(prefix + ' - ')) {
+        const suffix = areaNumber.slice(prefix.length).replace(/^ - /, '');
+        areaNumber = [nextFloor && formatFloorLabel(nextFloor), suffix].filter(Boolean).join(' - ');
+      }
+    }
+    const nextName = buildAreaName({ ...areaForm, areaNumber });
     targetArea.name = nextName;
     targetArea.areaTypeKey = areaForm.areaTypeKey;
     targetArea.unitType = areaForm.unitType || undefined;
     targetArea.customAreaName = areaForm.customAreaName.trim() || undefined;
-    targetArea.areaNumber = areaForm.areaNumber.trim() || undefined;
+    targetArea.areaNumber = areaNumber || undefined;
     targetArea.unitFloor = areaForm.areaTypeKey === 'facade' ? undefined : normalizeFloorLabel(areaForm.unitFloor);
     targetArea.facadeLevel = areaForm.facadeLevel.trim() || undefined;
     targetArea.elevationDrawingId =
       areaForm.areaTypeKey === 'facade' ? areaForm.elevationDrawingId || undefined : undefined;
 
     const templateChanged =
-      originalTypeKey !== areaForm.areaTypeKey ||
-      originalUnitType !== (areaForm.unitType || undefined) ||
-      originalAreaNumber !== (areaForm.areaNumber.trim() || undefined);
+      originalForm.areaTypeKey !== areaForm.areaTypeKey ||
+      originalForm.unitType !== areaForm.unitType ||
+      (areaForm.areaTypeKey === 'facade' && originalAreaNumber !== (areaForm.areaNumber.trim() || undefined));
     const facadeLevelsChanged =
       areaForm.areaTypeKey === 'facade' &&
       originalTypeKey === 'facade' &&

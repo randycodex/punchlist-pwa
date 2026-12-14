@@ -1,5 +1,7 @@
 'use client';
 
+import { validLevelRange } from '@/lib/areas';
+
 import { AREA_LOCKING_ENABLED } from '@/lib/collaboration/areaLocking';
 
 import { acknowledgePublishedSharedProject, captureLocalProjectSaveToken, saveDownloadedProjectIfUnchanged, saveReviewedSharedProject } from '@/lib/db';
@@ -14,7 +16,7 @@ import ReportContentChoice from '@/components/inspection/ReportContentChoice';
 import AreaExportFormatChoice from '@/components/inspection/AreaExportFormatChoice';
 import type { AreaExportFormat } from '@/features/export/selectedAreaExport';
 
-import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
+import { useDeferredValue, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import { Area, Project, checkpointHasIssue, getReviewMetrics } from '@/types';
 import {
   getAllProjects,
@@ -74,20 +76,16 @@ import { HomeAreaCard,
   type HomeAreaCardMetrics as AreaMetrics,
   type HomeAreaClaimDisplay as AreaClaimDisplay,
 } from '@/features/projects/HomeAreaCard';
+import { useAreaView } from '@/features/projects/useAreaView';
+import AreaShortcuts from '@/features/projects/AreaShortcuts';
+import AreaListViewToggle from '@/components/AreaListViewToggle';
 import AreaGroupList from '@/features/projects/AreaGroupList';
 import { matchesAreaSearch } from '@/features/projects/areaSearch';
-import { getProjectAreaFloors, hasFloorGroupedAreas, hasProjectFloorLevels, normalizeFloorLabel } from '@/lib/unitFloors';
+import { getProjectAreaFloors, hasProjectFloorLevels, normalizeFloorLabel } from '@/lib/unitFloors';
 import type { ListSortOption } from '@/components/ListSortMenu';
 import {
-  ALL_AREA_SORT_STORAGE_KEY,
-  AREA_VIEW_MODE_STORAGE_KEY,
   compareAreasByUpdatedAt,
-  getAreaViewModeForSort,
-  getSortForAreaViewMode,
-  GROUPED_AREA_SORT_STORAGE_KEY,
-  hasRepeatedAreaGroups,
   isAreaDateSort,
-  isListSortOption,
   type AreaListViewMode,
 } from '@/features/projects/areaListView';
 import { useMicrosoftAuth } from '@/contexts/MicrosoftAuthContext';
@@ -277,9 +275,8 @@ export default function ProjectsPage() {
   const [showCollaborationHealth, setShowCollaborationHealth] = useState(false);
   const [collaborationHealthReport, setCollaborationHealthReport] = useState<CollaborationHealthReport | null>(null);
   const [runningCollaborationHealth, setRunningCollaborationHealth] = useState(false);
-  const [sortOption, setSortOption] = useState<SortOption>('issues');
-  const [areaViewMode, setAreaViewMode] = useState<AreaListViewMode>('grouped');
-  const [areaSearch, setAreaSearch] = useState('');
+  const [searchInput, setAreaSearch] = useState('');
+  const areaSearch = useDeferredValue(searchInput);
   const [syncing, setSyncing] = useState(false);
   const syncInProgressRef = useRef(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -363,23 +360,6 @@ export default function ProjectsPage() {
   }, [projects]);
 
   useEffect(() => {
-    const savedSort = readLocalStorage(SORT_STORAGE_KEY);
-    const fallbackSort: SortOption = isListSortOption(savedSort)
-      ? savedSort
-      : savedSort === 'name'
-        ? 'alphabetical'
-        : 'issues';
-    const savedMode = readLocalStorage(AREA_VIEW_MODE_STORAGE_KEY) === 'all' ? 'all' : 'grouped';
-    setAreaViewMode(savedMode);
-    setSortOption(getSortForAreaViewMode(
-      savedMode,
-      readLocalStorage(GROUPED_AREA_SORT_STORAGE_KEY),
-      readLocalStorage(ALL_AREA_SORT_STORAGE_KEY),
-      savedSort ? fallbackSort : quickSort === 'progress' ? 'issues' : quickSort
-    ));
-  }, [quickSort]);
-
-  useEffect(() => {
     // Start the durable load before reading optional UI preferences so blocked
     // browser storage can never leave the app on its startup spinner.
     void loadProjectsRef.current();
@@ -411,32 +391,7 @@ export default function ProjectsPage() {
     setSyncStatus(hasPendingSyncState() ? 'pending' : 'idle');
   }, [isReady, isSignedIn, loading, setRetryAt, setSyncStatus]);
 
-  function handleSortChange(option: SortOption) {
-    setSortOption(option);
-    writeLocalStorage(SORT_STORAGE_KEY, option);
-    writeLocalStorage(
-      areaViewMode === 'grouped' ? GROUPED_AREA_SORT_STORAGE_KEY : ALL_AREA_SORT_STORAGE_KEY,
-      option
-    );
-  }
 
-  function handleAreaViewChange(mode: AreaListViewMode) {
-    if (mode === areaViewMode) return;
-    const nextSort = getSortForAreaViewMode(
-      mode,
-      mode === 'grouped' ? readLocalStorage(GROUPED_AREA_SORT_STORAGE_KEY) : sortOption,
-      mode === 'all' ? readLocalStorage(ALL_AREA_SORT_STORAGE_KEY) : sortOption,
-      sortOption
-    );
-    writeLocalStorage(
-      areaViewMode === 'grouped' ? GROUPED_AREA_SORT_STORAGE_KEY : ALL_AREA_SORT_STORAGE_KEY,
-      sortOption
-    );
-    writeLocalStorage(AREA_VIEW_MODE_STORAGE_KEY, mode);
-    writeLocalStorage(SORT_STORAGE_KEY, nextSort);
-    setAreaViewMode(mode);
-    setSortOption(nextSort);
-  }
 
   const primeProjectOpen = useCallback(
     (project: Project) => {
@@ -982,6 +937,12 @@ export default function ProjectsPage() {
     trashedProjects.every((project) => selectedProjectIds.has(project.id)) &&
     trashedAreaEntries.every(({ area }) => selectedAreaIds.has(area.id));
 
+  const singleProject = useMemo(
+    () => (activeProjects.length === 1 ? activeProjects[0] : null),
+    [activeProjects]
+  );
+  const { viewKey, displayedAreaViewMode, sortOption, handleSortChange, handleAreaViewChange } =
+    useAreaView(singleProject?.id, SORT_STORAGE_KEY, quickSort);
   const sortedProjects = useMemo(() => {
     return [...activeProjects].sort((a, b) => {
       if (sortOption === 'alphabetical' || sortOption === 'alphabetical-reverse') {
@@ -1000,10 +961,6 @@ export default function ProjectsPage() {
     });
   }, [activeProjects, projectMetrics, sortOption]);
 
-  const singleProject = useMemo(
-    () => (activeProjects.length === 1 ? activeProjects[0] : null),
-    [activeProjects]
-  );
   const singleProjectMainView = !!singleProject && !showTrash;
   const multiProjectSharedProjectSubscriptionKey = useMemo(() => {
     if (activeProjects.length <= 1) return '';
@@ -1238,7 +1195,6 @@ export default function ProjectsPage() {
   }, [singleProject, activeAreas]);
 
   const showAreaUpdatedDate = isAreaDateSort(sortOption);
-  const displayedAreaViewMode = getAreaViewModeForSort(areaViewMode, sortOption);
   const sortedAreas = useMemo(() => {
     return [...activeAreas].sort((a, b) => {
       if (sortOption === 'alphabetical' || sortOption === 'alphabetical-reverse') {
@@ -1262,13 +1218,15 @@ export default function ProjectsPage() {
     [areaMetrics, areaSearch, areaDisplayNames, showOnlyAreaIssues, singleProject, sortedAreas]
   );
 
+  const invalidLevels = Boolean(newProjectLevelStart || newProjectLevelEnd) &&
+    (!newProjectLevelStart || !newProjectLevelEnd || !validLevelRange(Number(newProjectLevelStart), Number(newProjectLevelEnd)));
   async function handleCreateProject() {
-    if (!newProjectName.trim()) return;
+    if (invalidLevels || !newProjectName.trim()) return;
 
     const project = createProject(newProjectName.trim(), newProjectAddress.trim(), newProjectInspector.trim());
     project.gcName = newProjectGcName.trim();
-    const facadeLevelStart = Number.parseInt(newProjectLevelStart, 10);
-    const facadeLevelEnd = Number.parseInt(newProjectLevelEnd, 10);
+    const facadeLevelStart = newProjectLevelStart ? Number(newProjectLevelStart) : NaN;
+    const facadeLevelEnd = newProjectLevelEnd ? Number(newProjectLevelEnd) : NaN;
     project.facadeLevelStart = Number.isNaN(facadeLevelStart) ? undefined : facadeLevelStart;
     project.facadeLevelEnd = Number.isNaN(facadeLevelEnd) ? undefined : facadeLevelEnd;
     await saveProjectMetadataOnly(project);
@@ -2827,7 +2785,7 @@ export default function ProjectsPage() {
           showTrash,
           canAddArea: !!singleProject,
           hasProjects: activeProjects.length > 0,
-          hasAreaGroups: !!singleProject && (hasRepeatedAreaGroups(visibleAreas) || hasFloorGroupedAreas(visibleAreas) || hasProjectFloorLevels(singleProject)),
+          hasAreaGroups: !!singleProject && (visibleAreas.length > 0 || hasProjectFloorLevels(singleProject)),
           showOnlyAreaIssues,
           isSingleProject: !!singleProject,
           singleProjectId: singleProject?.id,
@@ -3058,15 +3016,25 @@ export default function ProjectsPage() {
       <main
         className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-4 pt-5 pb-[calc(env(safe-area-inset-bottom)+6.5rem)] sm:px-5"
       >
+        {singleProjectMainView && !selectionMode && (
+          <AreaShortcuts onSelect={areaId => {
+            setExportScope('selected-projects');
+            setDeleteMode(true);
+            setSelectedAreaIds(new Set([areaId]));
+          }} />
+        )}
         <AreaListReturnPosition projectId={singleProject?.id} />
         {singleProjectMainView && <ResumeInspectionLink project={singleProject} />}
         {singleProjectMainView && !showTrash && (
           <label className="soft-control mx-auto mb-4 flex h-11 w-full max-w-6xl items-center gap-2 rounded-xl px-3 text-gray-500 dark:text-gray-400">
             <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span className="sr-only">Find an area or floor</span>
-            <input value={areaSearch} onChange={(event) => setAreaSearch(event.target.value)}
-              placeholder="Find unit, area, or floor" className="min-w-0 flex-1 bg-transparent text-sm text-gray-900 outline-none placeholder:text-gray-500 dark:text-white" />
+            <input type="search" value={searchInput} onChange={(event) => setAreaSearch(event.target.value)}
+              placeholder="Find unit, area, or floor" className="min-w-0 flex-1 bg-transparent text-base text-gray-900 outline-none placeholder:text-gray-500 dark:text-white" />
           </label>
+        )}
+        {singleProjectMainView && !showTrash && (
+          <AreaListViewToggle value={displayedAreaViewMode} onChange={handleAreaViewChange} />
         )}
         {showTrash ? (
           trashedProjects.length === 0 && trashedAreaEntries.length === 0 ? (
@@ -3284,8 +3252,20 @@ export default function ProjectsPage() {
                 </div>
               </div>
             ) : (
-              displayedAreaViewMode === 'grouped' ? (
-                <AreaGroupList projectId={singleProject.id} selectedAreaIds={selectedAreaIds} onSelectAreas={deleteMode ? selectAreaGroup : undefined} showFloorSelection={deleteMode && exportScope === 'selected-areas'} unitFloorNumbering={singleProject.unitFloorNumbering} projectLevelRange={areaSearch.trim() ? null : singleProject} areas={visibleAreas} renderArea={(area, nested) => {
+              displayedAreaViewMode !== 'all' ? (
+                <AreaGroupList
+                  key={JSON.stringify([viewKey, displayedAreaViewMode, areaSearch.trim(), showOnlyAreaIssues])}
+                  byType={displayedAreaViewMode === 'type'}
+                  filtering={Boolean(areaSearch.trim()) || showOnlyAreaIssues}
+                  metrics={areaMetrics}
+                  projectId={singleProject.id}
+                  selectedAreaIds={selectedAreaIds}
+                  onSelectAreas={deleteMode ? selectAreaGroup : undefined}
+                  showFloorSelection={deleteMode && exportScope === 'selected-areas'}
+                  unitFloorNumbering={singleProject.unitFloorNumbering}
+                  projectLevelRange={areaSearch.trim() || showOnlyAreaIssues ? null : singleProject}
+                  areas={visibleAreas}
+                  renderArea={(area, nested) => {
                 const metric = areaMetrics.get(area.id);
                 const isSelected = selectedAreaIds.has(area.id);
                 return (
@@ -3686,6 +3666,7 @@ export default function ProjectsPage() {
         value={newAreaForm}
         recentAreaTypeKeys={recentAreaTypeKeys}
         facadeLevelOptions={facadeLevelOptions}
+        existingAreas={areaTargetProject?.areas}
         projectFloorLevels={showAddArea ? getProjectAreaFloors(areaTargetProject) : []}
         facadeElevationDrawings={areaTargetProject?.facadeElevationDrawings ?? []}
         enableFacadeLevelBatch
@@ -3823,7 +3804,7 @@ export default function ProjectsPage() {
                     placeholder="To"
                   />
                 </div>
-                <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">Roof is added above the highest level automatically.</p>
+                <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">{invalidLevels ? 'Enter both whole-number levels, up to 5,000 levels total, or clear both fields.' : 'Roof is added above the highest level automatically.'}</p>
               </div>
             </div>
             <div className="flex gap-3 mt-6">
@@ -3843,7 +3824,7 @@ export default function ProjectsPage() {
               </button>
               <button
                 onClick={handleCreateProject}
-                disabled={!newProjectName.trim()}
+                disabled={invalidLevels || !newProjectName.trim()}
                 className="flex-1 rounded-2xl bg-zinc-900 px-4 py-3 font-medium text-white transition hover:bg-black dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Create

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildAreaName,
+  getAreaFormValue,
   getAreaDisplayNameMap,
   getAreaTitle,
   type AreaFormValue,
@@ -19,6 +20,11 @@ const apartmentForm: AreaFormValue = {
 };
 
 describe('area titles', () => {
+  it('round trips a custom floor label without repeating it', () => {
+    const area = createArea('p', 'Alcove - Floor 2', 0, { areaTypeKey: 'custom', areaNumber: 'Floor 2' });
+    expect(buildAreaName(getAreaFormValue(area))).toBe(area.name);
+  });
+
   it('builds apartment names in unit, number, type order', () => {
     expect(buildAreaName(apartmentForm)).toBe('Unit - 5A - EFF');
   });

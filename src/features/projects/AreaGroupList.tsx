@@ -3,12 +3,12 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Square, SquareCheck, SquareMinus } from 'lucide-react';
 import { readAreaReturnTarget } from '@/lib/areaReturnPosition';
-import { AREA_TYPE_DEFINITIONS, getAreaGroupKey, type AreaGroupKey } from '@/lib/areas';
+import { readLocalStorage, writeLocalStorage } from '@/lib/browserStorage';
+import { areaTypeLabel, resolveAreaTypeKey } from '@/lib/areas';
 import { getAreaStats, type Area, type Project } from '@/types';
-import { formatFloorLabel, getAreaFloor, getProjectFloorLevels, groupAreasByFloor, type UnitFloorNumbering } from '@/lib/unitFloors';
-import { shouldRenderAreaGroup } from './areaListView';
+import { formatFloorLabel, getAreaFloor, groupAreasByFloor, type UnitFloorNumbering } from '@/lib/unitFloors';
 
-type AreaGroupListProps = {
+type Props = {
   projectId?: string;
   unitFloorNumbering?: UnitFloorNumbering;
   projectLevelRange?: Pick<Project, 'facadeLevelStart' | 'facadeLevelEnd'> | null;
@@ -17,276 +17,210 @@ type AreaGroupListProps = {
   selectedAreaIds?: ReadonlySet<string>;
   onSelectAreas?: (areaIds: string[], selected: boolean) => void;
   showFloorSelection?: boolean;
+  byType?: boolean;
+  filtering?: boolean;
+  metrics?: ReadonlyMap<string, { stats: ReturnType<typeof getAreaStats> }>;
 };
 
-const groupDefinitions: Array<{ key: AreaGroupKey; label: string }> = [
-  { key: 'units', label: 'Floors' },
-  { key: 'facades', label: 'Facades' },
-  ...AREA_TYPE_DEFINITIONS
-    .filter((definition) => definition.key !== 'apartment_unit' && definition.key !== 'facade')
-    .map((definition) => ({
-      key: `type:${definition.key}` as AreaGroupKey,
-      label: definition.label,
-    })),
-];
+type Group = {
+  key: string;
+  label: string;
+  areas: Area[];
+  children?: Group[];
+};
 
-function getDisplayGroupKey(area: Area): AreaGroupKey {
-  return getAreaGroupKey(area) === 'units' || getAreaFloor(area) !== null ? 'units' : getAreaGroupKey(area);
+function types(areas: Area[]): Group[] {
+  const groups = new Map<string, Group>();
+  for (const area of areas) {
+    const type = resolveAreaTypeKey(area);
+    const label = areaTypeLabel(area);
+    const key = type === 'custom' ? 'custom:' + label.toLowerCase() : type;
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, label, areas: [] };
+      groups.set(key, group);
+    }
+    group.areas.push(area);
+  }
+  return [...groups.values()].sort((a, b) =>
+    Number(b.key === 'apartment_unit') - Number(a.key === 'apartment_unit') ||
+    a.label.localeCompare(b.label, undefined, { numeric: true }));
 }
 
-function groupFloorAreasByType(areas: Area[]) {
-  const areasByType = new Map<AreaGroupKey, Area[]>();
+function buildGroups(areas: Area[], byType: boolean, convention: Props['unitFloorNumbering'], range: Props['projectLevelRange']) {
+  function floors(entries: Area[]) {
+    return groupAreasByFloor(entries, convention, byType ? null : range).map(({ floor, areas }) => ({
+      key: JSON.stringify(['floor', floor]), label: formatFloorLabel(floor), areas,
+    }));
+  }
+  if (byType) return types(areas).map(group => ({ ...group, children: floors(group.areas) }));
+  const assigned: Area[] = [];
+  const other: Area[] = [];
   for (const area of areas) {
-    const key = getAreaGroupKey(area);
-    const group = areasByType.get(key);
-    if (group) group.push(area);
-    else areasByType.set(key, [area]);
+    if (resolveAreaTypeKey(area) === 'apartment_unit' || getAreaFloor(area, convention) !== null) assigned.push(area);
+    else other.push(area);
+  }
+  const groups: Group[] = floors(assigned).map(group => ({ ...group, children: types(group.areas) }));
+  if (other.length) groups.push({ key: 'other', label: 'Unassigned areas', areas: other, children: types(other) });
+  return groups;
+}
+
+function readExpanded(key: string): string[] {
+  try {
+    const list = JSON.parse(readLocalStorage(key) ?? '[]');
+    return Array.isArray(list) ? list.filter(item => typeof item === 'string') : [];
+  } catch { return []; }
+}
+
+export default function AreaGroupList(props: Props) {
+  const { projectId, byType = false, filtering, areas, unitFloorNumbering, projectLevelRange, renderArea,
+    onSelectAreas, selectedAreaIds, showFloorSelection, metrics } = props;
+  const id = useId();
+  const storageKey = 'area-groups:' + JSON.stringify([projectId, byType]);
+  const groups = useMemo(() => buildGroups(areas, byType, unitFloorNumbering, projectLevelRange),
+    [areas, byType, unitFloorNumbering, projectLevelRange]);
+  const [expanded, setExpanded] = useState(() => new Set(readExpanded(storageKey)));
+  const [filterClosed, setFilterClosed] = useState(new Set<string>());
+  const keys = useMemo(() => groups.flatMap(group => [
+    group.key, ...(group.children ?? []).map(child => JSON.stringify([group.key, child.key])),
+  ]), [groups]);
+  const allClosed = groups.length > 0 && groups.every(group => !isOpen(group.key));
+
+  function isOpen(key: string) {
+    return filtering ? !filterClosed.has(key) : expanded.has(key);
   }
 
-  return groupDefinitions.flatMap(({ key, label }) => {
-    const group = areasByType.get(key);
-    return group ? [{ key, label: key === 'units' ? 'Units' : label, areas: group }] : [];
-  });
-}
-
-function FloorAreaGroup({
-  projectId, floor, areas, renderArea, selectedAreaIds, onSelectAreas, showFloorSelection,
-}: Pick<AreaGroupListProps, 'projectId' | 'areas' | 'renderArea' | 'selectedAreaIds' | 'onSelectAreas' | 'showFloorSelection'> & {
-  floor: string | null;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const id = useId();
-  const label = formatFloorLabel(floor);
-  const count = `${areas.length} ${areas.length === 1 ? 'area' : 'areas'}`;
-  const selectedCount = onSelectAreas ? areas.filter((area) => selectedAreaIds?.has(area.id)).length : 0;
-  const allSelected = areas.length > 0 && selectedCount === areas.length;
-  const SelectionIcon = allSelected ? SquareCheck : selectedCount > 0 ? SquareMinus : Square;
-  const Chevron = expanded ? ChevronDown : ChevronRight;
-  const typeGroups = groupFloorAreasByType(areas);
-  const showTypeLabels = typeGroups.length > 1;
-
   useEffect(() => {
     if (!projectId) return;
-    const areaId = readAreaReturnTarget(projectId);
-    if (!areaId || !areas.some((area) => area.id === areaId)) return;
-    const frame = requestAnimationFrame(() => setExpanded(true));
-    return () => cancelAnimationFrame(frame);
-  }, [projectId, areas]);
-
-  return (
-    <div className={`inspection-location-surface overflow-hidden rounded-[1.7rem] ${selectedCount ? 'ring-2 ring-orange-500/70' : ''}`}>
-      <div className="relative flex min-h-16 items-center justify-between gap-3 px-4 py-2">
-        <button
-          type="button"
-          className="absolute inset-0 w-full rounded-[inherit] transition hover:bg-black/[0.02] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-orange-500 dark:hover:bg-white/[0.04]"
-          aria-labelledby={`${id}-label ${id}-count`}
-          aria-expanded={expanded}
-          aria-controls={`${id}-areas`}
-          onClick={() => setExpanded((current) => !current)}
-        />
-        <span id={`${id}-label`} className="pointer-events-none relative text-[1.02rem] font-semibold tracking-[-0.02em] text-gray-900 dark:text-white">
-          {label}
-        </span>
-        <div className="pointer-events-none relative flex shrink-0 items-center gap-2 text-xs font-medium text-gray-500 dark:text-gray-400">
-          {selectedCount > 0 && (
-            <span className="rounded-full bg-orange-500/15 px-2 py-1 font-semibold text-orange-700 dark:text-orange-300">
-              {selectedCount} selected
-            </span>
-          )}
-          {showFloorSelection && onSelectAreas && areas.length > 0 && (
-            <button
-              type="button"
-              aria-label={`Select all areas on ${label}`}
-              aria-pressed={allSelected ? true : selectedCount > 0 ? 'mixed' : false}
-              title={allSelected ? 'Deselect all areas' : 'Select all areas'}
-              onClick={() => onSelectAreas(areas.map((area) => area.id), !allSelected)}
-              className={`pointer-events-auto inline-flex size-11 items-center justify-center rounded-xl transition hover:bg-black/[0.06] focus-visible:outline-2 focus-visible:outline-orange-500 dark:hover:bg-white/10 ${selectedCount ? 'accent-text' : ''}`}
-            >
-              <SelectionIcon aria-hidden="true" className="size-5" />
-            </button>
-          )}
-          <span id={`${id}-count`}>{count}</span>
-          <Chevron aria-hidden="true" className="size-4" />
-        </div>
-      </div>
-      <div id={`${id}-areas`} hidden={!expanded}>
-        <div className="list-stack px-3 pb-3">
-          {typeGroups.length > 0 ? typeGroups.map((group) => {
-            const headingId = `${id}-${group.key}-label`;
-            return (
-              <section key={group.key} aria-labelledby={showTypeLabels ? headingId : undefined}>
-                {showTypeLabels && (
-                  <h2 id={headingId} className="mb-2 px-1 text-sm font-semibold text-gray-700 dark:text-gray-300">
-                    {group.label}
-                  </h2>
-                )}
-                <div className="list-stack">
-                  {group.areas.map((area) => renderArea(area, true))}
-                </div>
-              </section>
-            );
-          }) : (
-            <p className="px-2 py-2 text-sm text-gray-500 dark:text-gray-400">No areas yet</p>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-export default function AreaGroupList({
-  projectId, areas, renderArea, unitFloorNumbering, projectLevelRange, selectedAreaIds, onSelectAreas, showFloorSelection,
-}: AreaGroupListProps) {
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<AreaGroupKey>>(new Set());
-  const projectFloorLevels = getProjectFloorLevels(projectLevelRange);
-  const areaCountsByGroup = useMemo(
-    () => areas.reduce((counts, area) => {
-      const key = getDisplayGroupKey(area);
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-      return counts;
-    }, new Map<AreaGroupKey, number>()),
-    [areas]
-  );
-  const groupedEntries = groupDefinitions
-    .map((group) => ({
-      group,
-      areas: areas.filter((area) => getDisplayGroupKey(area) === group.key),
-    }))
-    .filter((entry) => entry.group.key === 'units'
-      ? entry.areas.length > 0 || projectFloorLevels.length > 0
-      : shouldRenderAreaGroup(entry.areas.length));
-  const ungroupedAreas = areas.filter(
-    (area) => getDisplayGroupKey(area) !== 'units' &&
-      !shouldRenderAreaGroup(areaCountsByGroup.get(getDisplayGroupKey(area)) ?? 0)
-  );
-  const expandableGroupKeys = groupedEntries.map(({ group }) => group.key);
-  const areAllGroupsCollapsed = expandableGroupKeys.length > 0 &&
-    expandableGroupKeys.every((key) => collapsedGroups.has(key));
-  const expandableGroupKeySignature = expandableGroupKeys.join(',');
-
-  useEffect(() => {
-    if (!projectId) return;
-    const areaId = readAreaReturnTarget(projectId);
-    const area = areaId ? areas.find((entry) => entry.id === areaId) : undefined;
-    if (!area) return;
-    const groupKey = getDisplayGroupKey(area);
-    const frame = requestAnimationFrame(() => {
-      setCollapsedGroups((current) => {
-        if (!current.has(groupKey)) return current;
-        const next = new Set(current);
-        next.delete(groupKey);
-        return next;
-      });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [projectId, areas]);
-
-  useEffect(() => {
-    const groupKeys = expandableGroupKeySignature
-      ? expandableGroupKeySignature.split(',') as AreaGroupKey[]
-      : [];
-    function toggleAllGroups() {
-      setCollapsedGroups((current) => {
-        const allCollapsed = groupKeys.length > 0 && groupKeys.every((key) => current.has(key));
-        return allCollapsed ? new Set() : new Set(groupKeys);
-      });
-    }
-
-    window.addEventListener('punchlist-toggle-area-groups', toggleAllGroups);
-    return () => {
-      window.removeEventListener('punchlist-toggle-area-groups', toggleAllGroups);
-    };
-  }, [expandableGroupKeySignature]);
-
-  useEffect(() => {
-    window.dispatchEvent(new CustomEvent('punchlist-area-groups-state', {
-      detail: { allCollapsed: areAllGroupsCollapsed },
+    const target = readAreaReturnTarget(projectId);
+    if (!target) return;
+    const parent = groups.find(group => group.areas.some(area => area.id === target));
+    if (!parent) return;
+    const child = parent.children?.find(group => group.areas.some(area => area.id === target));
+    const frame = requestAnimationFrame(() => setExpanded(current => {
+      const next = new Set(current).add(parent.key);
+      if (child) next.add(JSON.stringify([parent.key, child.key]));
+      return next;
     }));
-  }, [areAllGroupsCollapsed]);
+    return () => cancelAnimationFrame(frame);
+  }, [projectId, groups]);
 
-  return (
-    <div className="space-y-3">
-      {groupedEntries.map(({ group, areas: groupedAreas }) => {
-        const isCollapsed = collapsedGroups.has(group.key);
-        const contentId = `area-group-${group.key}`;
-        const allSelected = groupedAreas.every((area) => selectedAreaIds?.has(area.id));
-        const areasWithIssues = onSelectAreas ? groupedAreas.filter((area) => getAreaStats(area).issues > 0) : [];
-        const allIssuesSelected = areasWithIssues.length > 0 && areasWithIssues.every((area) => selectedAreaIds?.has(area.id));
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('punchlist-area-groups-state', { detail: { allCollapsed: allClosed } }));
+    function toggle() {
+      if (filtering) setFilterClosed(new Set(allClosed ? [] : keys));
+      else {
+        const next = allClosed ? keys : [];
+        writeLocalStorage(storageKey, JSON.stringify(next));
+        setExpanded(new Set(next));
+      }
+    }
+    window.addEventListener('punchlist-toggle-area-groups', toggle);
+    return () => window.removeEventListener('punchlist-toggle-area-groups', toggle);
+  }, [allClosed, filtering, keys, storageKey]);
 
-        return (
-          <section key={group.key} aria-labelledby={`${contentId}-label`}>
-            <button
-              type="button"
-              onClick={() => {
-                setCollapsedGroups((current) => {
-                  const next = new Set(current);
-                  if (next.has(group.key)) next.delete(group.key);
-                  else next.add(group.key);
-                  return next;
-                });
-              }}
-              className="area-group-toggle soft-control flex w-full items-center justify-between rounded-[1.2rem] px-4 py-3 text-left transition hover:bg-white dark:hover:bg-white/[0.08]"
-              aria-expanded={!isCollapsed}
-              aria-controls={contentId}
-            >
-              <span id={`${contentId}-label`} className="text-sm font-semibold text-gray-800 dark:text-gray-100">
-                {group.label}
-              </span>
-              <span className="flex items-center gap-2 text-xs font-medium text-gray-500 dark:text-gray-400">
-                {groupedAreas.length}
-                {isCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-              </span>
+  function toggleGroup(key: string, open = !isOpen(key)) {
+    const next = new Set(filtering ? filterClosed : expanded);
+    if (filtering ? !open : open) next.add(key);
+    else next.delete(key);
+    if (filtering) setFilterClosed(next);
+    else {
+      writeLocalStorage(storageKey, JSON.stringify([...next]));
+      setExpanded(next);
+    }
+  }
+
+  function section(group: Group, parent?: Group) {
+    const key = parent ? JSON.stringify([parent.key, group.key]) : group.key;
+    const panel = id + '-' + encodeURIComponent(key);
+    const open = isOpen(key);
+    const entries = group.areas;
+    const nested = Boolean(parent);
+    const children = group.children ?? [];
+    const split = children.length > 1 || (byType && children.length === 1 && children[0].label !== 'Floor not set');
+    const issues: string[] = [];
+    let issueCount = 0;
+    let complete = 0;
+    let selected = 0;
+    for (const area of entries) {
+      const stats = metrics?.get(area.id)?.stats ?? getAreaStats(area);
+      if (stats.issues) issues.push(area.id);
+      issueCount += stats.issues;
+      if (area.isComplete) complete++;
+      if (selectedAreaIds?.has(area.id)) selected++;
+    }
+    const allSelected = selected === entries.length;
+    const Icon = allSelected ? SquareCheck : selected ? SquareMinus : Square;
+    const Chevron = open ? ChevronDown : ChevronRight;
+    const isFloor = byType ? nested : !nested && key !== 'other';
+    const selectionName = isFloor ? 'areas on ' + group.label : group.label;
+    const allIssues = issues.every(areaId => selectedAreaIds?.has(areaId));
+    return (
+      <section key={key} id={panel + '-section'} className={nested ? 'scroll-mt-20' : 'inspection-location-surface rounded-3xl scroll-mt-2'}>
+        <div className={`flex items-center gap-1 rounded-2xl ${nested ? 'soft-control' : 'sticky top-0 z-10 inspection-location-surface'}`}>
+          <button type="button" aria-expanded={open} aria-controls={panel}
+            aria-label={group.label + ' ' + entries.length + (entries.length === 1 ? ' area' : ' areas')}
+            onClick={() => toggleGroup(key)}
+            className="flex min-h-12 min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left">
+            <Chevron className="size-4 shrink-0" />
+            <span className="min-w-0 flex-1">
+              <span className="block break-words text-sm font-semibold">{group.label}</span>
+              {entries.length > 0 && <span className="block text-xs text-gray-600 dark:text-gray-300">
+                {complete}/{entries.length} complete
+                {issueCount > 0 && <span className="font-semibold text-orange-800 dark:text-orange-300"> · {issueCount} {issueCount === 1 ? 'issue' : 'issues'}</span>}
+                {selected > 0 && <> · {selected} selected</>}
+              </span>}
+            </span>
+            <span className="text-xs">{entries.length} {entries.length === 1 ? 'area' : 'areas'}</span>
+          </button>
+          {onSelectAreas && entries.length > 0 && (showFloorSelection || !isFloor) && (
+            <button type="button" className="grid size-11 shrink-0 place-items-center"
+              aria-label={'Select all ' + selectionName + (parent ? ' in ' + parent.label : '')}
+              aria-pressed={allSelected ? true : selected ? 'mixed' : false}
+              onClick={() => onSelectAreas(entries.map(area => area.id), !allSelected)}>
+              <Icon className="size-5" />
             </button>
-            {onSelectAreas && groupedAreas.length > 0 && (
-              <div className="mt-2 flex flex-wrap items-center gap-2 px-1">
-                <button
-                  type="button"
-                  className="segmented-chip min-h-11 px-3 py-2 text-sm"
-                  aria-label={`${allSelected ? 'Deselect' : 'Select'} all ${group.label}`}
-                  onClick={() => onSelectAreas(groupedAreas.map((area) => area.id), !allSelected)}
-                >
-                  {allSelected ? 'Deselect all' : 'Select all'} ({groupedAreas.length})
-                </button>
-                {areasWithIssues.length > 0 && (
-                  <button
-                    type="button"
-                    className="segmented-chip min-h-11 px-3 py-2 text-sm"
-                    aria-label={`${allIssuesSelected ? 'Deselect' : 'Select'} all ${group.label} with issues`}
-                    onClick={() => onSelectAreas(areasWithIssues.map((area) => area.id), !allIssuesSelected)}
-                  >
-                    {allIssuesSelected ? 'Deselect with issues' : 'Select all with issues'} ({areasWithIssues.length})
-                  </button>
-                )}
-                <span className="text-xs text-gray-500 dark:text-gray-400" aria-live="polite">
-                  {groupedAreas.filter((area) => selectedAreaIds?.has(area.id)).length} selected
-                </span>
-              </div>
-            )}
-            {!isCollapsed && (
-              <div id={contentId} className="list-stack mt-2">
-                {group.key === 'units' ? groupAreasByFloor(groupedAreas, unitFloorNumbering, projectLevelRange).map(({ floor, areas: floorAreas }) => (
-                  <FloorAreaGroup
-                    key={floor ?? '__unknown'}
-                    projectId={projectId}
-                    floor={floor}
-                    areas={floorAreas}
-                    renderArea={renderArea}
-                    selectedAreaIds={selectedAreaIds}
-                    onSelectAreas={onSelectAreas}
-                    showFloorSelection={showFloorSelection}
-                  />
-                )) : groupedAreas.map((area) => renderArea(area))}
-              </div>
-            )}
-          </section>
-        );
-      })}
-      {groupedEntries.length > 0 && ungroupedAreas.length > 0 && (
-        <div aria-hidden="true" className="py-3">
-          <div className="h-px w-full bg-black/10 dark:bg-white/10" />
+          )}
         </div>
-      )}
-      {ungroupedAreas.map((area) => renderArea(area))}
-    </div>
-  );
+        <div id={panel} hidden={!open}>
+          {open && <div className={nested ? 'list-stack pt-2' : 'list-stack p-2'}>
+            {onSelectAreas && issues.length > 0 && <button className="segmented-chip min-h-11" type="button"
+              onClick={() => onSelectAreas(issues, !allIssues)}>
+              {allIssues ? 'Deselect' : 'Select'} with issues ({issues.length})
+            </button>}
+            {!entries.length ? <p className="p-2 text-sm">No areas yet</p> :
+              split ? children.map(child => section(child, group)) : entries.map(area => renderArea(area, true))}
+          </div>}
+        </div>
+      </section>
+    );
+  }
+
+  const issueIds = onSelectAreas ? areas.filter(area =>
+    (metrics?.get(area.id)?.stats ?? getAreaStats(area)).issues > 0).map(area => area.id) : [];
+  const selectedAll = onSelectAreas && areas.every(area => selectedAreaIds?.has(area.id));
+  const selectedIssues = issueIds.every(areaId => selectedAreaIds?.has(areaId));
+  return <div className="list-stack">
+    {onSelectAreas && areas.length > 0 && <div className="flex flex-wrap gap-2">
+      <button className="segmented-chip min-h-11" type="button"
+        onClick={() => onSelectAreas(areas.map(area => area.id), !selectedAll)}>
+        {selectedAll ? 'Deselect' : 'Select'} all visible ({areas.length})
+      </button>
+      {issueIds.length > 0 && <button className="segmented-chip min-h-11" type="button"
+        onClick={() => onSelectAreas(issueIds, !selectedIssues)}>
+        {selectedIssues ? 'Deselect' : 'Select'} with issues ({issueIds.length})
+      </button>}
+    </div>}
+    {groups.length > 5 && <select aria-label={byType ? 'Jump to type' : 'Jump to floor'} className="field-shell min-h-11" value=""
+      onChange={event => {
+        const key = event.target.value;
+        if (!key) return;
+        toggleGroup(key, true);
+        requestAnimationFrame(() => document.getElementById(id + '-' + encodeURIComponent(key) + '-section')?.scrollIntoView({ block: 'start' }));
+      }}>
+      <option value="">{byType ? 'Jump to type' : 'Jump to floor'}</option>
+      {groups.map(group => <option key={group.key} value={group.key}>{group.label}</option>)}
+    </select>}
+    {groups.map(group => section(group))}
+  </div>;
 }

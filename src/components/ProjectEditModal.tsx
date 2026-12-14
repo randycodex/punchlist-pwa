@@ -1,5 +1,7 @@
 'use client';
 
+import { validLevelRange } from '@/lib/areas';
+
 import { useState } from 'react';
 import { Project } from '@/types';
 import { X } from 'lucide-react';
@@ -19,13 +21,15 @@ export default function ProjectEditModal({ project, onSave, onDelete, onClose }:
   const [gcName, setGcName] = useState(project.gcName);
   const [facadeLevelStart, setFacadeLevelStart] = useState(project.facadeLevelStart?.toString() ?? '');
   const [facadeLevelEnd, setFacadeLevelEnd] = useState(project.facadeLevelEnd?.toString() ?? '');
-  const canSave = Boolean(projectName.trim());
+  const invalidLevels = Boolean(facadeLevelStart || facadeLevelEnd) &&
+    (!facadeLevelStart || !facadeLevelEnd || !validLevelRange(Number(facadeLevelStart), Number(facadeLevelEnd)));
+  const canSave = !invalidLevels && Boolean(projectName.trim());
 
   function handleSave() {
     if (!canSave) return;
 
-    const nextFacadeLevelStart = Number.parseInt(facadeLevelStart, 10);
-    const nextFacadeLevelEnd = Number.parseInt(facadeLevelEnd, 10);
+    const nextFacadeLevelStart = facadeLevelStart ? Number(facadeLevelStart) : NaN;
+    const nextFacadeLevelEnd = facadeLevelEnd ? Number(facadeLevelEnd) : NaN;
 
     onSave({
       unitFloorNumbering,
@@ -136,7 +140,7 @@ export default function ProjectEditModal({ project, onSave, onDelete, onClose }:
                 placeholder="To"
               />
             </div>
-            <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">Roof is added above the highest level automatically.</p>
+            <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">{invalidLevels ? 'Enter both whole-number levels, up to 5,000 levels total, or clear both fields.' : 'Roof is added above the highest level automatically.'}</p>
           </div>
         </div>
 

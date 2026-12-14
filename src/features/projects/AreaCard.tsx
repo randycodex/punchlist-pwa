@@ -125,6 +125,10 @@ export const AreaCard = memo(function AreaCard({
               >
                 {displayName}
               </h3>
+              {area.isComplete && <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">Complete</span>}
+              {!area.isComplete && !areaStats.issues && <span className="text-xs text-gray-500 dark:text-gray-400">
+                {areaStats.ok ? 'In progress' : 'Pending'}
+              </span>}
               {showUpdatedDate && <AreaUpdatedDate area={area} />}
               {showOtherClaim && (
                 <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200">

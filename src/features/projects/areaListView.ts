@@ -2,7 +2,7 @@ import type { ListSortOption } from '@/components/ListSortMenu';
 import { compareAreaNames, getAreaGroupKey, type AreaGroupKey } from '@/lib/areas';
 import type { Area } from '@/types';
 
-export type AreaListViewMode = 'grouped' | 'all';
+export type AreaListViewMode = 'grouped' | 'type' | 'all';
 
 export const AREA_VIEW_MODE_STORAGE_KEY = 'punchlist-area-view-mode';
 export const GROUPED_AREA_SORT_STORAGE_KEY = 'punchlist-grouped-area-sort';

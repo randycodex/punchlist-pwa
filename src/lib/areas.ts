@@ -43,14 +43,18 @@ export type FacadeType = 'Bricks' | 'GFRC' | 'EIFS';
 export const FACADE_ORIENTATIONS: FacadeOrientation[] = ['South', 'North', 'East', 'West'];
 export const FACADE_TYPES: FacadeType[] = ['Bricks', 'GFRC', 'EIFS'];
 
+export function validLevelRange(start?: number, end?: number) {
+  return start !== undefined && end !== undefined && Number.isSafeInteger(start) &&
+    Number.isSafeInteger(end) && Math.abs(start - end) < 5000;
+}
+
 export function buildFacadeLevelOptions(range?: { facadeLevelStart?: number; facadeLevelEnd?: number } | null): string[] {
   const start = range?.facadeLevelStart;
   const end = range?.facadeLevelEnd;
   if (
     typeof start !== 'number' ||
     typeof end !== 'number' ||
-    !Number.isInteger(start) ||
-    !Number.isInteger(end)
+    !validLevelRange(start, end)
   ) {
     return [];
   }
@@ -223,6 +227,20 @@ export function getFacadeInspectionLevels(area?: Pick<Area, 'facadeLevel' | 'loc
   return locationLevels.length > 0 ? locationLevels : splitFacadeLevels(area?.facadeLevel);
 }
 
+export function customAreaBaseName(area?: Pick<Area, 'name' | 'areaNumber' | 'customAreaName'> | null) {
+  if (area?.customAreaName?.trim()) return area.customAreaName.trim();
+  const name = area?.name ?? '';
+  const suffix = area?.areaNumber && ` - ${area.areaNumber}`;
+  return suffix && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
+}
+
+export function areaTypeLabel(area: Pick<Area, 'areaTypeKey' | 'name' | 'areaNumber' | 'customAreaName'>) {
+  const type = resolveAreaTypeKey(area);
+  if (type === 'apartment_unit') return 'Units';
+  if (type === 'custom') return customAreaBaseName(area) || 'Custom';
+  return getAreaTypeDefinition(type).label;
+}
+
 export function getAreaFormValue(area?: Area | null): AreaFormValue {
   const areaTypeKey = resolveAreaTypeKey(area);
   const facadeLevels = areaTypeKey === 'facade' ? getFacadeInspectionLevels(area) : [];
@@ -236,7 +254,7 @@ export function getAreaFormValue(area?: Area | null): AreaFormValue {
   return {
     areaTypeKey,
     unitType,
-    customAreaName: areaTypeKey === 'custom' ? area?.name ?? '' : '',
+    customAreaName: areaTypeKey === 'custom' ? customAreaBaseName(area) : '',
     areaNumber: area?.areaNumber ?? '',
     unitFloor: area?.unitFloor ?? '',
     facadeLevel: areaTypeKey === 'facade' ? facadeLevels.join(',') : '',

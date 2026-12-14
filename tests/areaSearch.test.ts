@@ -3,6 +3,12 @@ import { createArea } from '@/lib/db';
 import { matchesAreaSearch } from '@/features/projects/areaSearch';
 
 describe('area search', () => {
+  it('matches an explicit floor number exactly', () => {
+    const area = { ...createArea('p', 'Janitor - Floor 11', 0), unitFloor: '11' };
+    expect(matchesAreaSearch(area, area.name, 'Floor 1')).toBe(false);
+    expect(matchesAreaSearch(area, area.name, 'Floor 11')).toBe(true);
+  });
+
   it('finds a unit by number and ordinal floor name', () => {
     const area = createArea('project-1', 'Unit - 3Z - 0BR', 0, {
       areaTypeKey: 'apartment_unit', areaNumber: '3Z',

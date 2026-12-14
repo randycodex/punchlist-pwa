@@ -15,7 +15,7 @@ import type { AreaExportFormat } from '@/features/export/selectedAreaExport';
 
 import ResumeInspectionLink from '@/components/inspection/ResumeInspectionLink';
 
-import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
+import { useDeferredValue, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { Area, Project, checkpointHasIssue, getReviewMetrics } from '@/types';
 import {
@@ -75,21 +75,17 @@ import { AreaCard,
   type AreaCardMetrics as AreaMetrics,
   type AreaCardClaimDisplay as AreaClaimDisplay,
 } from '@/features/projects/AreaCard';
+import { useAreaView } from '@/features/projects/useAreaView';
+import AreaShortcuts from '@/features/projects/AreaShortcuts';
+import AreaListViewToggle from '@/components/AreaListViewToggle';
 import AreaGroupList from '@/features/projects/AreaGroupList';
 import { matchesAreaSearch } from '@/features/projects/areaSearch';
 import { formatTeamBackupImpact, type TeamBackupImpact } from '@/features/projects/teamBackupImpact';
-import { getProjectAreaFloors, hasFloorGroupedAreas, hasProjectFloorLevels, normalizeFloorLabel } from '@/lib/unitFloors';
+import { getProjectAreaFloors, hasProjectFloorLevels, normalizeFloorLabel } from '@/lib/unitFloors';
 import type { ListSortOption } from '@/components/ListSortMenu';
 import {
-  ALL_AREA_SORT_STORAGE_KEY,
-  AREA_VIEW_MODE_STORAGE_KEY,
   compareAreasByUpdatedAt,
-  getAreaViewModeForSort,
-  getSortForAreaViewMode,
-  GROUPED_AREA_SORT_STORAGE_KEY,
-  hasRepeatedAreaGroups,
   isAreaDateSort,
-  isListSortOption,
   type AreaListViewMode,
 } from '@/features/projects/areaListView';
 import { useMicrosoftAuth } from '@/contexts/MicrosoftAuthContext';
@@ -190,9 +186,8 @@ export default function ProjectDetailPage() {
   const [areaExportProgress, setAreaExportProgress] = useState('');
   const [newAreaForm, setNewAreaForm] = useState(getDefaultAreaFormValue());
   const [recentAreaTypeKeys, setRecentAreaTypeKeys] = useState<AreaTypeKey[]>([]);
-  const [sortOption, setSortOption] = useState<SortOption>('issues');
-  const [areaViewMode, setAreaViewMode] = useState<AreaListViewMode>('grouped');
-  const [areaSearch, setAreaSearch] = useState('');
+  const [searchInput, setAreaSearch] = useState('');
+  const areaSearch = useDeferredValue(searchInput);
   const [showTrash, setShowTrash] = useState(false);
   const [actionSheet, setActionSheet] = useState<'delete' | 'export' | 'export-scope' | null>(null);
   const [reportContent, setReportContent] = useState<'issues' | 'full'>('issues');
@@ -269,23 +264,8 @@ export default function ProjectDetailPage() {
     }
   }
 
-  useEffect(() => {
-    // Load saved sort preference
-    const savedSort = readLocalStorage(SORT_STORAGE_KEY);
-    const fallbackSort: SortOption = isListSortOption(savedSort)
-      ? savedSort
-      : savedSort === 'name'
-        ? 'alphabetical'
-        : 'issues';
-    const savedMode = readLocalStorage(AREA_VIEW_MODE_STORAGE_KEY) === 'all' ? 'all' : 'grouped';
-    setAreaViewMode(savedMode);
-    setSortOption(getSortForAreaViewMode(
-      savedMode,
-      readLocalStorage(GROUPED_AREA_SORT_STORAGE_KEY),
-      readLocalStorage(ALL_AREA_SORT_STORAGE_KEY),
-      savedSort ? fallbackSort : quickSort === 'progress' ? 'issues' : quickSort
-    ));
-  }, [quickSort]);
+  const { viewKey, displayedAreaViewMode, sortOption, handleSortChange, handleAreaViewChange } =
+    useAreaView(id, SORT_STORAGE_KEY, quickSort);
 
   useEffect(() => {
     if (!id) {
@@ -414,32 +394,7 @@ export default function ProjectDetailPage() {
     ]
   );
 
-  function handleSortChange(option: SortOption) {
-    setSortOption(option);
-    writeLocalStorage(SORT_STORAGE_KEY, option);
-    writeLocalStorage(
-      areaViewMode === 'grouped' ? GROUPED_AREA_SORT_STORAGE_KEY : ALL_AREA_SORT_STORAGE_KEY,
-      option
-    );
-  }
 
-  function handleAreaViewChange(mode: AreaListViewMode) {
-    if (mode === areaViewMode) return;
-    const nextSort = getSortForAreaViewMode(
-      mode,
-      mode === 'grouped' ? readLocalStorage(GROUPED_AREA_SORT_STORAGE_KEY) : sortOption,
-      mode === 'all' ? readLocalStorage(ALL_AREA_SORT_STORAGE_KEY) : sortOption,
-      sortOption
-    );
-    writeLocalStorage(
-      areaViewMode === 'grouped' ? GROUPED_AREA_SORT_STORAGE_KEY : ALL_AREA_SORT_STORAGE_KEY,
-      sortOption
-    );
-    writeLocalStorage(AREA_VIEW_MODE_STORAGE_KEY, mode);
-    writeLocalStorage(SORT_STORAGE_KEY, nextSort);
-    setAreaViewMode(mode);
-    setSortOption(nextSort);
-  }
 
   async function handleEditProject(updates: Partial<Project>) {
     if (!editingProject) return;
@@ -653,7 +608,6 @@ export default function ProjectDetailPage() {
   }, [project, activeAreas]);
 
   const showAreaUpdatedDate = isAreaDateSort(sortOption);
-  const displayedAreaViewMode = getAreaViewModeForSort(areaViewMode, sortOption);
   const sortedAreas = useMemo(() => {
     return [...activeAreas].sort((a, b) => {
       if (sortOption === 'alphabetical' || sortOption === 'alphabetical-reverse') {
@@ -1501,7 +1455,7 @@ export default function ProjectDetailPage() {
           showTrash,
           canAddArea: true,
           hasProjects: true,
-          hasAreaGroups: hasRepeatedAreaGroups(visibleAreas) || hasFloorGroupedAreas(visibleAreas) || hasProjectFloorLevels(project),
+          hasAreaGroups: visibleAreas.length > 0 || hasProjectFloorLevels(project),
           showOnlyAreaIssues,
           isSingleProject: true,
           singleProjectId: project.id,
@@ -1620,15 +1574,25 @@ export default function ProjectDetailPage() {
       <main
         className="flex-1 min-h-0 overflow-y-scroll overscroll-y-contain touch-pan-y px-4 pt-5 pb-[calc(env(safe-area-inset-bottom)+6.5rem)] sm:px-5"
       >
+        {!showTrash && !deleteMode && (
+          <AreaShortcuts onSelect={areaId => {
+            setExportScope('project');
+            setDeleteMode(true);
+            setSelectedAreaIds(new Set([areaId]));
+          }} />
+        )}
         <AreaListReturnPosition projectId={id} />
         {!showTrash && <ResumeInspectionLink project={project} />}
         {!showTrash && (
           <label className="soft-control mx-auto mb-4 flex h-11 w-full max-w-6xl items-center gap-2 rounded-xl px-3 text-gray-500 dark:text-gray-400">
             <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span className="sr-only">Find an area or floor</span>
-            <input value={areaSearch} onChange={(event) => setAreaSearch(event.target.value)}
-              placeholder="Find unit, area, or floor" className="min-w-0 flex-1 bg-transparent text-sm text-gray-900 outline-none placeholder:text-gray-500 dark:text-white" />
+            <input type="search" value={searchInput} onChange={(event) => setAreaSearch(event.target.value)}
+              placeholder="Find unit, area, or floor" className="min-w-0 flex-1 bg-transparent text-base text-gray-900 outline-none placeholder:text-gray-500 dark:text-white" />
           </label>
+        )}
+        {!showTrash && (
+          <AreaListViewToggle value={displayedAreaViewMode} onChange={handleAreaViewChange} />
         )}
         {!showTrash && activeAreas.length === 0 && (displayedAreaViewMode !== 'grouped' || !hasProjectFloorLevels(project)) ? (
           <div className="mx-auto flex min-h-[calc(100%+1px)] w-full max-w-6xl flex-col">
@@ -1717,8 +1681,20 @@ export default function ProjectDetailPage() {
                   </button>
                 </div>
               </div>
-            ) : displayedAreaViewMode === 'grouped' ? (
-              <AreaGroupList projectId={project.id} selectedAreaIds={selectedAreaIds} onSelectAreas={deleteMode ? selectAreaGroup : undefined} showFloorSelection={deleteMode && exportScope === 'selected-areas'} unitFloorNumbering={project.unitFloorNumbering} projectLevelRange={areaSearch.trim() || showOnlyAreaIssues ? null : project} areas={visibleAreas} renderArea={(area, nested) => {
+            ) : displayedAreaViewMode !== 'all' ? (
+              <AreaGroupList
+                  key={JSON.stringify([viewKey, displayedAreaViewMode, areaSearch.trim(), showOnlyAreaIssues])}
+                  byType={displayedAreaViewMode === 'type'}
+                  filtering={Boolean(areaSearch.trim()) || showOnlyAreaIssues}
+                  metrics={areaMetrics}
+                  projectId={project.id}
+                  selectedAreaIds={selectedAreaIds}
+                  onSelectAreas={deleteMode ? selectAreaGroup : undefined}
+                  showFloorSelection={deleteMode && exportScope === 'selected-areas'}
+                  unitFloorNumbering={project.unitFloorNumbering}
+                  projectLevelRange={areaSearch.trim() || showOnlyAreaIssues ? null : project}
+                  areas={visibleAreas}
+                  renderArea={(area, nested) => {
               const metric = areaMetrics.get(area.id);
               const isSelected = selectedAreaIds.has(area.id);
               return (
@@ -1989,6 +1965,7 @@ export default function ProjectDetailPage() {
         value={newAreaForm}
         recentAreaTypeKeys={recentAreaTypeKeys}
         facadeLevelOptions={buildFacadeLevelOptions(project)}
+        existingAreas={project?.areas}
         projectFloorLevels={showAddArea ? getProjectAreaFloors(project) : []}
         facadeElevationDrawings={project?.facadeElevationDrawings ?? []}
         enableFacadeLevelBatch

@@ -242,6 +242,11 @@ html:not(.dark) {
   --main-card-bg: #242124;
 }
 
+.area-card-surface[data-area-id] {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 5rem;
+}
+
 .floor-area-card {
   --main-card-bg: #FFEFD5;
   background: var(--main-card-bg);
@@ -581,6 +586,13 @@ html:not(.dark) {
   transition:
     box-shadow 160ms ease,
     background-color 160ms ease;
+}
+
+@media (max-width: 640px) {
+  .modal-panel .field-shell {
+    font-size: 16px;
+    min-height: 44px;
+  }
 }
 
 .field-shell-with-action {

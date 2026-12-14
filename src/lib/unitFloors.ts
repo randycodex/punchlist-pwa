@@ -1,5 +1,5 @@
 import type { Area, Project } from '@/types';
-import { isApartmentArea } from '@/lib/areas';
+import { isApartmentArea, validLevelRange } from '@/lib/areas';
 
 const MAX_MANUAL_BATCH_FLOORS = 5_000;
 
@@ -66,8 +66,7 @@ export function getAreaFloor(area: Area, convention?: UnitFloorNumbering): strin
 
 export function hasProjectFloorLevels(project?: Pick<Project, 'facadeLevelStart' | 'facadeLevelEnd'> | null): boolean {
   const { facadeLevelStart: start, facadeLevelEnd: end } = project ?? {};
-  return typeof start === 'number' && Number.isInteger(start)
-    && typeof end === 'number' && Number.isInteger(end);
+  return validLevelRange(start, end);
 }
 
 function getNumberedFloorRange(first: number, last: number): string[] {

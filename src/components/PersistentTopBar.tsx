@@ -47,8 +47,7 @@ import UserProfileModal from '@/components/UserProfileModal';
 import AppMessageDialog from '@/components/AppMessageDialog';
 import AppConfirmDialog from '@/components/AppConfirmDialog';
 import ListSortMenu, { type ListSortOption } from '@/components/ListSortMenu';
-import AreaListViewToggle from '@/components/AreaListViewToggle';
-import { isAreaDateSort, type AreaListViewMode } from '@/features/projects/areaListView';
+import { type AreaListViewMode } from '@/features/projects/areaListView';
 import {
   Activity,
   ArchiveRestore,
@@ -862,7 +861,7 @@ export default function PersistentTopBar() {
                       else setHomeShowOnlyIssues(!homeShowOnlyIssues);
                     }}
                     className={`absolute top-[4.5rem] flex h-10 touch-manipulation items-center rounded-full px-3 text-sm font-medium transition ${
-                      homeMenuState.areaViewMode === 'grouped' && homeMenuState.hasAreaGroups
+                      homeMenuState.areaViewMode !== 'all' && homeMenuState.hasAreaGroups
                         ? 'right-12'
                         : 'right-0'
                     } ${
@@ -876,7 +875,7 @@ export default function PersistentTopBar() {
                     <span className="text-[0.92rem] font-medium">Issues</span>
                   </button>
                 )}
-                {!isAreaRoute && !isReviewRoute && homeMenuState.areaViewMode === 'grouped' &&
+                {!isAreaRoute && !isReviewRoute && homeMenuState.areaViewMode !== 'all' &&
                   homeMenuState.hasAreaGroups &&
                   !homeMenuState.showTrash &&
                   !homeMenuState.selectionMode && (
@@ -918,14 +917,7 @@ export default function PersistentTopBar() {
                       <div className={menuCardClass}>
                         <div className="app-menu-sort-content px-1 pb-1">
                           <div className="grid grid-cols-4 gap-2">
-                            {homeMenuState.isSingleProject && (
-                              <AreaListViewToggle
-                                value={homeMenuState.areaViewMode}
-                                disabled={isAreaDateSort(homeMenuState.sortOption)}
-                                onChange={(mode) => dispatchHomeAction('area-view', undefined, mode)}
-                              />
-                            )}
-                            <div className={homeMenuState.isSingleProject ? 'col-span-3' : 'col-span-4'}>
+                            <div className="col-span-4">
                               <ListSortMenu
                                 value={homeMenuState.sortOption}
                                 onChange={(option) => {

@@ -2,30 +2,20 @@
 
 import type { AreaListViewMode } from '@/features/projects/areaListView';
 
-type AreaListViewToggleProps = {
+const modes = [['grouped', 'By floor'], ['type', 'By type'], ['all', 'All']] as const;
+
+export default function AreaListViewToggle({ value, onChange }: {
   value: AreaListViewMode;
-  disabled: boolean;
-  onChange: (value: AreaListViewMode) => void;
-};
-
-export default function AreaListViewToggle({ value, disabled, onChange }: AreaListViewToggleProps) {
-  const isGrouped = value === 'grouped';
-
+  onChange: (mode: AreaListViewMode) => void;
+}) {
   return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={() => onChange(isGrouped ? 'all' : 'grouped')}
-      className={`min-h-10 w-full min-w-0 rounded-full px-1.5 py-2 text-center text-[12px] font-medium transition-colors disabled:opacity-50 ${
-        isGrouped
-          ? 'bg-[#EEDC82] text-gray-900 hover:bg-[#EEDC82] dark:bg-[#191970] dark:text-white dark:hover:bg-[#191970]'
-          : 'bg-black/[0.08] text-gray-700 hover:bg-black/[0.12] dark:bg-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.12]'
-      }`}
-      aria-label="Group areas by type"
-      aria-pressed={isGrouped}
-      title={disabled ? 'Date sort shows all areas in one list' : undefined}
-    >
-      Grouped
-    </button>
+    <div role="group" aria-label="Organize areas" className="soft-control mx-auto mb-3 grid w-full max-w-6xl grid-cols-3 gap-1 rounded-2xl p-1">
+      {modes.map(([mode, label]) => (
+        <button key={mode} type="button" aria-pressed={value === mode} onClick={() => onChange(mode)}
+          className={`min-h-11 rounded-xl text-sm font-semibold ${value === mode ? 'bg-white text-gray-900 shadow-sm dark:bg-zinc-700 dark:text-white' : 'text-gray-600 dark:text-gray-300'}`}>
+          {label}
+        </button>
+      ))}
+    </div>
   );
 }

@@ -14,7 +14,7 @@ describe('project floor groups', () => {
       areaNumber: '3rd Floor',
     });
     const markup = renderToStaticMarkup(createElement(AreaGroupList, {
-      areas: [corridor],
+      areas: [corridor], filtering: true,
       projectLevelRange: project,
       renderArea: (area, nested) => createElement('span', { key: area.id, 'data-nested': nested ? 'true' : 'false' }, area.name),
     }));
@@ -28,7 +28,7 @@ describe('project floor groups', () => {
     expect(markup.match(/Corridor 3rd Floor/g)).toHaveLength(1);
 
     const emptyProjectMarkup = renderToStaticMarkup(createElement(AreaGroupList, {
-      areas: [],
+      areas: [], filtering: true,
       projectLevelRange: project,
       renderArea: (area) => createElement('span', { key: area.id }, area.name),
     }));
@@ -40,7 +40,7 @@ describe('project floor groups', () => {
     project.facadeLevelStart = -2;
     project.facadeLevelEnd = -1;
     const markup = renderToStaticMarkup(createElement(AreaGroupList, {
-      areas: [],
+      areas: [], filtering: true,
       projectLevelRange: project,
       renderArea: (area) => createElement('span', { key: area.id }, area.name),
     }));
@@ -67,22 +67,28 @@ describe('project floor groups', () => {
       unitFloor,
     }));
     const markup = renderToStaticMarkup(createElement(AreaGroupList, {
-      areas,
+      areas, filtering: true,
       renderArea: (area) => createElement('span', { key: area.id }, area.name),
     }));
 
-    const typeSections = [...markup.matchAll(/<h2[^>]*>([^<]+)<\/h2><div class="list-stack">(.*?)<\/div><\/section>/g)]
-      .map(([, label, cards]) => [label, [...cards.matchAll(/<span>([^<]+)<\/span>/g)].map(([, name]) => name)]);
-    expect(typeSections).toEqual([
-      ['Units', ['Unit 2B', 'Unit 2A']],
-      ['Corridor', ['Main Corridor']],
-      ['Janitor', ['Janitor South', 'Janitor North']],
-      ['Refuse', ['Refuse West', 'Refuse East']],
-    ]);
+    const cardNames = [...markup.matchAll(/<span>([^<]+)<\/span>/g)].map(match => match[1]);
+    expect(cardNames).toEqual(['Unit 2B', 'Unit 2A', 'Main Corridor', 'Janitor South', 'Janitor North', 'Refuse West', 'Refuse East', 'Unit 3A']);
+    expect(markup).toContain('aria-label="Units 2 areas"');
+    expect(markup).toContain('aria-label="Janitor 2 areas"');
+    expect(markup).toContain('aria-label="Refuse 2 areas"');
+    const closed = renderToStaticMarkup(createElement(AreaGroupList, {
+      areas, renderArea: () => { throw new Error('Rendered a hidden area'); },
+    }));
+    expect(closed).toContain('Floor 2 7 areas');
+    const byType = renderToStaticMarkup(createElement(AreaGroupList, {
+      areas, byType: true, filtering: true, renderArea: area => area.name,
+    }));
+    expect(byType).toContain('aria-label="Units 3 areas"');
+    expect(byType).toContain('aria-label="Floor 3 1 area"');
     expect(markup).toContain('Unit 3A');
   });
 
-  it('shows floor selection before the area count, with a mixed state for partially selected floors', () => {
+  it('shows floor selection, with a mixed state for partially selected floors', () => {
     const project = createProject('Tower');
     project.facadeLevelStart = 10;
     project.facadeLevelEnd = 12;
@@ -99,7 +105,7 @@ describe('project floor groups', () => {
     };
 
     const markup = renderToStaticMarkup(createElement(AreaGroupList, { ...props, showFloorSelection: true }));
-    expect(markup).toMatch(/aria-label="Select all areas on Floor 10" aria-pressed="mixed"[^>]*>.*?<\/button><span[^>]*>2 areas<\/span>/);
+    expect(markup).toMatch(/aria-label="Select all areas on Floor 10" aria-pressed="mixed"/);
     expect(markup).toContain('aria-label="Select all areas on Floor 11" aria-pressed="true"');
     expect(markup).not.toContain('aria-label="Select all areas on Floor 12"');
     expect(renderToStaticMarkup(createElement(AreaGroupList, props))).not.toContain('Select all areas on Floor');

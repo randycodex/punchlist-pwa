@@ -1,13 +1,15 @@
 'use client';
 
 import { useId, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import type { FacadeElevationDrawing } from '@/types';
+import type { Area, FacadeElevationDrawing } from '@/types';
 import {
   APARTMENT_UNIT_TYPES,
   AREA_TYPE_DEFINITIONS,
   FACADE_ORIENTATIONS,
   FACADE_TYPES,
   getAreaTypeDefinition,
+  customAreaBaseName,
+  resolveAreaTypeKey,
   type AreaFormValue,
   type AreaTypeKey,
   type ApartmentUnitType,
@@ -15,7 +17,7 @@ import {
   type FacadeType,
 } from '@/lib/areas';
 import { parseBulkApartmentSchedule, MIN_BULK_APARTMENT_UNITS, MAX_BULK_APARTMENT_UNITS } from '@/lib/apartmentSchedule';
-import { formatFloorLabel, parseAreaBatchFloors } from '@/lib/unitFloors';
+import { formatFloorLabel, getAreaFloor, parseAreaBatchFloors } from '@/lib/unitFloors';
 import { ClipboardPaste, FileText, Upload, X } from 'lucide-react';
 
 const FACADE_LEVEL_CUSTOM_VALUE = '__custom__';
@@ -91,6 +93,7 @@ type AreaEditorModalProps = {
   value: AreaFormValue;
   recentAreaTypeKeys: AreaTypeKey[];
   facadeLevelOptions?: string[];
+  existingAreas?: Area[];
   projectFloorLevels?: string[];
   facadeElevationDrawings?: FacadeElevationDrawing[];
   enableFacadeLevelBatch?: boolean;
@@ -107,6 +110,7 @@ export default function AreaEditorModal({
   value,
   recentAreaTypeKeys,
   facadeLevelOptions = [],
+  existingAreas = [],
   projectFloorLevels = [],
   facadeElevationDrawings = [],
   enableFacadeLevelBatch = false,
@@ -119,6 +123,22 @@ export default function AreaEditorModal({
   const [levelMode, setLevelMode] = useState('');
   const [elevationError, setElevationError] = useState('');
   const [creationMode, setCreationMode] = useState<'single' | 'multiple'>('single');
+  const [quantity, setQuantity] = useState('1');
+  const [includeExisting, setIncludeExisting] = useState(false);
+  const occupied = useMemo(() => {
+    const floors = new Map<string, Set<string>>();
+    if (!open || creationMode !== 'multiple' || value.areaTypeKey === 'apartment_unit') return floors;
+    for (const area of existingAreas) {
+      if (area.deletedAt || resolveAreaTypeKey(area) !== value.areaTypeKey) continue;
+      if (value.areaTypeKey === 'custom' && customAreaBaseName(area).toLowerCase() !== value.customAreaName.trim().toLowerCase()) continue;
+      const floor = getAreaFloor(area);
+      if (!floor) continue;
+      const labels = floors.get(floor) ?? new Set<string>();
+      labels.add((area.areaNumber ?? '').toLowerCase());
+      floors.set(floor, labels);
+    }
+    return floors;
+  }, [existingAreas, open, creationMode, value.areaTypeKey, value.customAreaName]);
   const [selectedAreaFloors, setSelectedAreaFloors] = useState<string[]>([]);
   const [manualAreaFloors, setManualAreaFloors] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -191,11 +211,16 @@ export default function AreaEditorModal({
   const selectedAreaFloorSet = new Set(selectedAreaFloors);
   const selectedProjectFloors = projectFloorLevels.filter((floor) => selectedAreaFloorSet.has(floor));
   const allProjectFloorsSelected = selectedProjectFloors.length === projectFloorLevels.length;
-  const batchFloors = [...new Set([...selectedProjectFloors, ...manualFloors])];
+  const requested = [...new Set([...selectedProjectFloors, ...manualFloors])];
+  const batchFloors = requested.filter(floor => includeExisting || !occupied.has(floor));
+  const skipped = requested.length - batchFloors.length;
+  const perFloor = Number(quantity);
+  const roomCount = perFloor * batchFloors.length;
+  const invalidQuantity = !Number.isInteger(perFloor) || perFloor < 1 || roomCount > 5000 || perFloor > 5000;
   let addLabel = submitLabel;
   if (isBulkApartmentCreation) addLabel = `Add ${bulkApartmentUnits.length} Units`;
-  if (isBulkAreaCreation && batchFloors.length > 0) {
-    addLabel = batchFloors.length === 1 ? 'Add 1 Area' : `Add ${batchFloors.length} Areas`;
+  if (isBulkAreaCreation && !invalidQuantity && roomCount > 0) {
+    addLabel = roomCount === 1 ? 'Add 1 Area' : `Add ${roomCount} Areas`;
   }
   const normalizedBulkUnitNumbers = bulkApartmentUnits.map((unit) => unit.areaNumber.trim().toLocaleLowerCase());
   const bulkUnitNumberCounts = new Map<string, number>();
@@ -335,12 +360,23 @@ export default function AreaEditorModal({
         pendingElevationDrawing: null,
       }));
     } else if (isBulkAreaCreation) {
-      if (manualFloorsError || !batchFloors.length) return;
-      forms = batchFloors.map((unitFloor) => ({
-        ...value,
-        areaNumber: formatFloorLabel(unitFloor),
-        unitFloor,
-      }));
+      if (manualFloorsError || invalidQuantity || !batchFloors.length) return;
+      forms = batchFloors.flatMap(unitFloor => {
+        const floor = formatFloorLabel(unitFloor);
+        const labels = occupied.get(unitFloor);
+        let number = 0;
+        return Array.from({ length: perFloor }, () => {
+          let areaNumber = floor;
+          if (perFloor > 1 || labels) {
+            do {
+              number++;
+              const suffix = number <= 26 ? String.fromCharCode(64 + number) : String(number);
+              areaNumber = floor + ' - ' + suffix;
+            } while (labels?.has(areaNumber.toLowerCase()));
+          }
+          return { ...value, unitFloor, areaNumber };
+        });
+      });
     }
 
     setIsSubmitting(true);
@@ -434,6 +470,8 @@ export default function AreaEditorModal({
                   setCreationMode('single');
                   setSelectedAreaFloors([]);
                   setManualAreaFloors('');
+                  setIncludeExisting(false);
+                  setQuantity('1');
                   if (!keepsFacadeFields) {
                     setCustomFacadeTypeEnabled(false);
                     setCustomFacadeType('');
@@ -1055,7 +1093,17 @@ export default function AreaEditorModal({
 
           {isBulkAreaCreation && (
             <div className="space-y-3">
-              <p className="text-sm text-gray-500 dark:text-gray-400">Creates one area per floor.</p>
+              <label className="flex items-center justify-between gap-3 text-sm font-medium">
+                Areas per floor
+                <input type="number" inputMode="numeric" min="1" max="5000" value={quantity}
+                  onChange={event => setQuantity(event.target.value)}
+                  className="field-shell max-w-24 text-base" />
+              </label>
+              {invalidQuantity && <p role="alert">Enter a whole number of at least 1, up to 5,000 areas total.</p>}
+              {occupied.size > 0 && <label className="flex min-h-11 items-center gap-2 text-sm">
+                <input type="checkbox" checked={includeExisting} onChange={event => setIncludeExisting(event.target.checked)} />
+                Add more on floors that already have this area
+              </label>}
               {projectFloorLevels.length > 0 && (
                 <fieldset className="min-w-0 space-y-2">
                   <legend className="text-sm font-medium text-gray-700 dark:text-gray-300">Project floors</legend>
@@ -1080,12 +1128,15 @@ export default function AreaEditorModal({
                           }}
                           className="h-4 w-4 shrink-0 accent-[var(--accent)]"
                         />
-                        <span className="min-w-0 break-words">{formatFloorLabel(floor)}</span>
+                        <span className="min-w-0 break-words">{formatFloorLabel(floor)}
+                          {occupied.has(floor) && <small className="block">Already exists</small>}
+                        </span>
                       </label>
                     ))}
                   </div>
                 </fieldset>
               )}
+              {skipped > 0 && <p role="status" className="text-sm">Skipping {skipped} occupied {skipped === 1 ? 'floor' : 'floors'}.</p>}
               <div>
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
                   {projectFloorLevels.length > 0 ? 'Other floors (optional)' : 'Floors'}
@@ -1166,7 +1217,7 @@ export default function AreaEditorModal({
             disabled={
               isSubmitting || (isBulkApartmentCreation &&
                 (!isBulkUnitCountValid || hasIncompleteBulkApartmentUnits || hasDuplicateBulkApartmentUnits)) ||
-              (isBulkAreaCreation && (Boolean(manualFloorsError) || batchFloors.length === 0)) ||
+              (isBulkAreaCreation && (invalidQuantity || Boolean(manualFloorsError) || batchFloors.length === 0)) ||
               (!isBulkApartmentCreation && selectedDefinition.requiresUnitType && !value.unitType) ||
               (selectedDefinition.requiresOrientation && !value.unitType) ||
               (selectedDefinition.requiresOrientation &&

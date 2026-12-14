@@ -1,4 +1,6 @@
 import { getCheckpointIssueState, type IssueState, type Project } from '@/types';
+import { comparePdfAreas } from '@/lib/pdfAreaOrder';
+import { getAreaDisplayNameMap } from '@/lib/areas';
 import { formatFloorLabel, getAreaFloor } from '@/lib/unitFloors';
 
 export type ProjectReviewEntry = {
@@ -17,10 +19,12 @@ export type ProjectReviewEntry = {
 /** Metadata only: photo bodies are loaded for the one open row. */
 export function buildProjectReviewList(project: Project): ProjectReviewEntry[] {
   const entries: ProjectReviewEntry[] = [];
-  for (const area of [...project.areas].sort((a, b) => a.sortOrder - b.sortOrder)) {
-    if (area.deletedAt || area.purgedAt) continue;
+  const active = project.areas.filter(area => !area.deletedAt && !area.purgedAt);
+  const names = getAreaDisplayNameMap(active);
+  for (const area of active.sort((a, b) => comparePdfAreas(a, b, project.unitFloorNumbering))) {
     const floor = getAreaFloor(area, project.unitFloorNumbering);
-    const areaPath = floor ? [formatFloorLabel(floor), area.name] : [area.name];
+    const name = !area.areaNumber ? area.name : names.get(area.id) ?? area.name;
+    const areaPath = floor ? [formatFloorLabel(floor), name] : [name];
     if (area.notes.trim()) {
       entries.push({
         id: `area-note:${area.id}`,
