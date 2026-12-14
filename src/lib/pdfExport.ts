@@ -29,13 +29,6 @@ type LayoutMetrics = {
   contentTop: number;
   contentBottom: number;
   contentWidth: number;
-  detailColumnGap: number;
-  detailColumnsPerPage: number;
-  detailColumnWidth: number;
-  photoGap: number;
-  photosPerRow: number;
-  photoWidth: number;
-  photoHeight: number;
   statusIconRadius: number;
 };
 
@@ -120,18 +113,10 @@ function createLayout(pdf: jsPDF): LayoutMetrics {
   const pageHeight = pdf.internal.pageSize.getHeight();
   const margin = 12;
   const headerHeight = 14;
-  const footerHeight = 34;
+  const footerHeight = 20;
   const contentTop = margin + headerHeight;
   const contentBottom = pageHeight - margin - footerHeight;
   const contentWidth = pageWidth - margin * 2;
-  const detailColumnGap = 6;
-  const detailColumnsPerPage = 1;
-  const detailColumnWidth = (contentWidth - detailColumnGap * (detailColumnsPerPage - 1)) / detailColumnsPerPage;
-  const photoGap = 4;
-  const photosPerRow = 4;
-  const photoWidth = (detailColumnWidth - photoGap * (photosPerRow - 1)) / photosPerRow;
-  const photoHeight = photoWidth * 1.2;
-
   return {
     pageWidth,
     pageHeight,
@@ -141,13 +126,6 @@ function createLayout(pdf: jsPDF): LayoutMetrics {
     contentTop,
     contentBottom,
     contentWidth,
-    detailColumnGap,
-    detailColumnsPerPage,
-    detailColumnWidth,
-    photoGap,
-    photosPerRow,
-    photoWidth,
-    photoHeight,
     statusIconRadius: 1.6,
   };
 }
@@ -277,7 +255,9 @@ function addFooter(pdf: jsPDF, layout: LayoutMetrics, generatedAt: string, summa
     pdf.setFont('helvetica', 'normal');
     pdf.setFontSize(8);
     pdf.setTextColor(90, 90, 90);
+    pdf.setLineWidth(0.2);
     if (summaryPages.has(page)) {
+      pdf.setDrawColor(100, 116, 139);
       pdf.text('Date Completed by GC', layout.margin, footerFieldsY);
       pdf.line(layout.margin + 40, footerFieldsY + 0.3, layout.margin + 64, footerFieldsY + 0.3);
       pdf.text('Name', layout.margin + 68, footerFieldsY);
@@ -345,7 +325,9 @@ function drawAreaHeader(pdf: jsPDF, area: Pick<ExportArea, 'name' | 'createdAt'>
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(14);
   pdf.setTextColor(71, 85, 105);
-  pdf.text(area.name, layout.margin, y);
+  const nameLines = pdf.splitTextToSize(area.name, layout.contentWidth) as string[];
+  pdf.text(nameLines, layout.margin, y);
+  y += Math.max(0, nameLines.length - 1) * 6;
 
   const createdLabel = formatAreaCreatedLabel(area.createdAt);
   if (createdLabel) {
@@ -361,14 +343,10 @@ function drawAreaHeader(pdf: jsPDF, area: Pick<ExportArea, 'name' | 'createdAt'>
   return y + 8;
 }
 
-function getAreaHeaderHeight(area: Pick<ExportArea, 'createdAt'>) {
-  return formatDate(area.createdAt) ? 12 : 8;
-}
-
-const SECTION_GAP = 6;
-const GROUP_GAP = 4;
+const SECTION_GAP = 4;
+const GROUP_GAP = 3;
 const ITEM_GAP = 3;
-const GROUP_TO_ITEM_GAP = 4.5;
+const GROUP_TO_ITEM_GAP = 5.5;
 const GROUP_INDENT = 5;
 const ITEM_INDENT = 10;
 const BODY_INDENT = 14;
@@ -406,37 +384,7 @@ function getPhotoGridMetrics(availableWidth: number) {
   const photoGap = 4;
   const photoWidth = (availableWidth - photoGap * (photosPerRow - 1)) / photosPerRow;
   const photoHeight = photoWidth * 1.18;
-  const rowGap = 4;
-  return { photosPerRow, photoGap, photoWidth, photoHeight, rowGap };
-}
-
-function estimatePhotoBlockHeight(photoCount: number, availableWidth: number) {
-  if (photoCount === 0) return 0;
-  const grid = getPhotoGridMetrics(availableWidth);
-  const rows = Math.ceil(photoCount / grid.photosPerRow);
-  return 4 + rows * grid.photoHeight + Math.max(rows - 1, 0) * grid.rowGap + 6;
-}
-
-function estimateFirstPhotoRowHeight(photoCount: number, availableWidth: number) {
-  if (photoCount === 0) return 0;
-  const grid = getPhotoGridMetrics(availableWidth);
-  return 4 + grid.photoHeight + 1.5;
-}
-
-function estimateCheckpointIntroHeight(pdf: jsPDF, checkpoint: Checkpoint, textWidth: number) {
-  const notesLines = getCheckpointNotesLines(pdf, checkpoint, textWidth);
-  const fileLines = getCheckpointFileLines(pdf, checkpoint, textWidth);
-  return 4.8 + notesLines.length * 3.5 + fileLines.length * 3.4;
-}
-
-function estimateCheckpointBlockHeight(pdf: jsPDF, checkpoint: Checkpoint, textWidth: number) {
-  const photoCount = getCheckpointPhotoSources(checkpoint).length;
-  return estimateCheckpointIntroHeight(pdf, checkpoint, textWidth) + estimatePhotoBlockHeight(photoCount, textWidth) + ITEM_GAP;
-}
-
-function estimateCheckpointMinimumStartHeight(pdf: jsPDF, checkpoint: Checkpoint, textWidth: number) {
-  const photoCount = getCheckpointPhotoSources(checkpoint).length;
-  return estimateCheckpointIntroHeight(pdf, checkpoint, textWidth) + estimateFirstPhotoRowHeight(photoCount, textWidth) + ITEM_GAP;
+  return { photosPerRow, photoGap, photoWidth, photoHeight };
 }
 
 function getUniqueCheckpoints(checkpoints: ExportCheckpoint[]) {
@@ -446,22 +394,6 @@ function getUniqueCheckpoints(checkpoints: ExportCheckpoint[]) {
     seenCheckpointIds.add(checkpoint.id);
     return true;
   });
-}
-
-function estimateItemBlockHeight(pdf: jsPDF, item: ExportItem, layout: LayoutMetrics) {
-  let height = GROUP_TO_ITEM_GAP + 1.6;
-  for (const checkpoint of item.checkpoints) {
-    height += estimateCheckpointBlockHeight(pdf, checkpoint, layout.detailColumnWidth - 20);
-  }
-  return height + 1.6;
-}
-
-function estimateLocationBlockHeight(pdf: jsPDF, location: ExportLocation, layout: LayoutMetrics) {
-  let height = 7;
-  for (const item of location.items) {
-    height += estimateItemBlockHeight(pdf, item, layout);
-  }
-  return height + 3;
 }
 
 function getActiveAreas(project: Project, options?: PdfExportOptions) {
@@ -733,387 +665,95 @@ function renderEmptyIssuesMessage(pdf: jsPDF, layout: LayoutMetrics, startY: num
   pdf.setTextColor(0, 0, 0);
 }
 
-function getAreaSummaryColumns(layout: LayoutMetrics) {
-  const tableWidth = layout.contentWidth;
-  const sectionColumnWidth = 28;
-  const keyColumnWidth = 12;
-  const photoColumnWidth = 18;
-  const countColumnWidth = 14;
-  const detailsWidth = tableWidth - sectionColumnWidth - keyColumnWidth - photoColumnWidth - countColumnWidth - 6;
-  const subItemColumnWidth = Math.max(38, detailsWidth * 0.5);
-  const commentsColumnWidth = Math.max(28, detailsWidth - subItemColumnWidth);
-  return { tableWidth, sectionColumnWidth, keyColumnWidth, subItemColumnWidth, commentsColumnWidth, photoColumnWidth };
-}
-
-function getSelectedAreasSummaryColumns(layout: LayoutMetrics) {
-  const tableWidth = layout.contentWidth;
-  const areaColumnWidth = 34;
-  const createdColumnWidth = 22;
-  const sectionColumnWidth = 22;
-  const keyColumnWidth = 11;
-  const photoColumnWidth = 17;
-  const countColumnWidth = 12;
-  const detailsWidth = tableWidth - areaColumnWidth - createdColumnWidth - sectionColumnWidth - keyColumnWidth - photoColumnWidth - countColumnWidth - 6;
-  const subItemColumnWidth = Math.max(32, detailsWidth * 0.46);
-  const commentsColumnWidth = Math.max(30, detailsWidth - subItemColumnWidth);
-
-  return {
-    tableWidth,
-    areaColumnWidth,
-    createdColumnWidth,
-    sectionColumnWidth,
-    keyColumnWidth,
-    subItemColumnWidth,
-    commentsColumnWidth,
-    photoColumnWidth,
-    countColumnWidth,
-  };
-}
-
-function estimateAreaSummaryHeight(pdf: jsPDF, areaSummary: SummaryArea | undefined, layout: LayoutMetrics) {
-  if (!areaSummary || areaSummary.sections.length === 0) return 0;
-
-  const { keyColumnWidth, subItemColumnWidth, commentsColumnWidth, photoColumnWidth } = getAreaSummaryColumns(layout);
-  return 6 + 5 + areaSummary.sections.reduce((total, section) => {
-    const entryLines = section.entries.reduce((linesTotal, entry) => {
-      const keyLines = entry.elevationRef
-        ? (pdf.splitTextToSize(entry.elevationRef, keyColumnWidth - 1) as string[])
-        : [];
-      const subItemLines = pdf.splitTextToSize(entry.subItem, subItemColumnWidth - 2) as string[];
-      const commentLines = entry.comment
-        ? (pdf.splitTextToSize(entry.comment, commentsColumnWidth - 2) as string[])
-        : [];
-      const photoRefLines = entry.photoRef
-        ? (pdf.splitTextToSize(entry.photoRef, photoColumnWidth - 1) as string[])
-        : [];
-      return linesTotal + Math.max(1, keyLines.length, subItemLines.length, commentLines.length, photoRefLines.length);
-    }, 0);
-    return total + Math.max(6.5, entryLines * 4.1 + 1.5) + 3;
-  }, 0) + 3;
-}
-
-function getAreaSummaryRowHeight(
-  pdf: jsPDF,
-  section: SummaryArea['sections'][number],
-  keyColumnWidth: number,
-  subItemColumnWidth: number,
-  commentsColumnWidth: number,
-  photoColumnWidth: number
+function renderSummary(
+  pdf: jsPDF, areas: SummaryArea[], layout: LayoutMetrics, startY: number,
+  nextPage: () => number, combined: boolean
 ) {
-  const entryLines = section.entries.reduce((linesTotal, entry) => {
-    const keyLines = entry.elevationRef
-      ? (pdf.splitTextToSize(entry.elevationRef, keyColumnWidth - 1) as string[])
-      : [];
-    const subItemLines = pdf.splitTextToSize(entry.subItem, subItemColumnWidth - 2) as string[];
-    const commentLines = entry.comment
-      ? (pdf.splitTextToSize(entry.comment, commentsColumnWidth - 2) as string[])
-      : [];
-    const photoRefLines = entry.photoRef
-      ? (pdf.splitTextToSize(entry.photoRef, photoColumnWidth - 1) as string[])
-      : [];
-    return linesTotal + Math.max(1, keyLines.length, subItemLines.length, commentLines.length, photoRefLines.length);
-  }, 0);
-
-  return Math.max(6.5, entryLines * 4.1 + 1.5);
-}
-
-function getSelectedAreasSummaryRowHeight(
-  pdf: jsPDF,
-  areaSummary: SummaryArea,
-  section: SummaryArea['sections'][number],
-  columns: ReturnType<typeof getSelectedAreasSummaryColumns>,
-  showAreaLabel: boolean
-) {
-  const areaLabelLines = showAreaLabel
-    ? (pdf.splitTextToSize(areaSummary.areaName, columns.areaColumnWidth - 2) as string[])
-    : [];
-  const createdLabelLines = showAreaLabel && formatDate(areaSummary.createdAt)
-    ? (pdf.splitTextToSize(formatDate(areaSummary.createdAt), columns.createdColumnWidth - 2) as string[])
-    : [];
-  const sectionLines = pdf.splitTextToSize(section.sectionName, columns.sectionColumnWidth - 2) as string[];
-  const entryLines = section.entries.reduce((linesTotal, entry) => {
-    const keyLines = entry.elevationRef
-      ? (pdf.splitTextToSize(entry.elevationRef, columns.keyColumnWidth - 1) as string[])
-      : [];
-    const subItemLines = pdf.splitTextToSize(entry.subItem, columns.subItemColumnWidth - 2) as string[];
-    const commentLines = entry.comment
-      ? (pdf.splitTextToSize(entry.comment, columns.commentsColumnWidth - 2) as string[])
-      : [];
-    const photoRefLines = entry.photoRef
-      ? (pdf.splitTextToSize(entry.photoRef, columns.photoColumnWidth - 2) as string[])
-      : [];
-    return linesTotal + Math.max(1, keyLines.length, subItemLines.length, commentLines.length, photoRefLines.length);
-  }, 0);
-
-  return Math.max(
-    7,
-    areaLabelLines.length * 3.8,
-    createdLabelLines.length * 3.8,
-    sectionLines.length * 3.8,
-    entryLines * 4.1 + 1.5
-  );
-}
-
-function renderAreaSummaryTableHeader(
-  pdf: jsPDF,
-  layout: LayoutMetrics,
-  y: number
-) {
-  const { tableWidth, sectionColumnWidth, keyColumnWidth, subItemColumnWidth, commentsColumnWidth } = getAreaSummaryColumns(layout);
-  const areaX = layout.margin + 0.5;
-  const keyX = areaX + sectionColumnWidth;
-  const itemX = keyX + keyColumnWidth;
-  const commentsX = itemX + subItemColumnWidth;
-
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(7.8);
-  pdf.text('AREA', areaX, y);
-  pdf.text('KEY', keyX, y);
-  pdf.text('INSPECTED ITEM', itemX, y);
-  pdf.text('COMMENTS', commentsX, y);
-  pdf.text('PHOTOS', commentsX + commentsColumnWidth, y);
-  pdf.text('ISSUES QTY', layout.margin + tableWidth - 1, y, { align: 'right' });
-
-  return y + 5;
-}
-
-function renderSelectedAreasSummaryTableHeader(
-  pdf: jsPDF,
-  layout: LayoutMetrics,
-  y: number
-) {
-  const {
-    tableWidth,
-    areaColumnWidth,
-    createdColumnWidth,
-    sectionColumnWidth,
-    keyColumnWidth,
-    subItemColumnWidth,
-    commentsColumnWidth,
-  } = getSelectedAreasSummaryColumns(layout);
-
-  const areaX = layout.margin + 0.5;
-  const createdX = areaX + areaColumnWidth;
-  const sectionX = createdX + createdColumnWidth;
-  const keyX = sectionX + sectionColumnWidth;
-  const itemX = keyX + keyColumnWidth;
-  const commentsX = itemX + subItemColumnWidth;
-  const photosX = commentsX + commentsColumnWidth;
-
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(7.2);
-  pdf.text('AREA', areaX, y);
-  pdf.text('CREATED', createdX, y);
-  pdf.text('LEVEL', sectionX, y);
-  pdf.text('KEY', keyX, y);
-  pdf.text('INSPECTED ITEM', itemX, y);
-  pdf.text('COMMENTS', commentsX, y);
-  pdf.text('PHOTOS', photosX, y);
-  pdf.text('QTY', layout.margin + tableWidth - 1, y, { align: 'right' });
-
-  return y + 5;
-}
-
-function renderSelectedAreasSummaryBlock(
-  pdf: jsPDF,
-  projectSummary: ReturnType<typeof getProjectIssueSummary>,
-  layout: LayoutMetrics,
-  startY: number,
-  startSummaryPage: () => number
-) {
-  if (projectSummary.areas.length <= 1) {
-    return startY;
-  }
-
-  const columns = getSelectedAreasSummaryColumns(layout);
-  const {
-    tableWidth,
-    areaColumnWidth,
-    createdColumnWidth,
-    sectionColumnWidth,
-    keyColumnWidth,
-    subItemColumnWidth,
-    commentsColumnWidth,
-  } = columns;
+  if (!areas.some(area => area.sections.length)) return startY;
+  const showKey = areas.some(area => area.sections.some(section => section.entries.some(entry => entry.elevationRef)));
+  const labels = [
+    ...(combined ? ['AREA', 'CREATED'] : []), combined ? 'LEVEL' : 'AREA',
+    ...(showKey ? ['KEY'] : []), 'INSPECTED ITEM', 'COMMENTS', 'PHOTOS', 'QTY',
+  ];
+  const leading = [...(combined ? [29, 21] : []), combined ? 23 : 30, ...(showKey ? [12] : [])];
+  const remaining = layout.contentWidth - leading.reduce((a, b) => a + b, 0) - 30;
+  const widths = [...leading, remaining * 0.46, remaining * 0.54, 19, 11];
+  const xs = widths.map((_, i) => layout.margin + 1 + widths.slice(0, i).reduce((a, b) => a + b, 0));
+  const line = 3.6;
+  const title = combined ? 'Selected Areas Summary' : 'Area Summary';
   let y = startY;
-
-  const renderTitle = (continued = false) => {
+  let freshPage = false;
+  function header(continued: boolean) {
+    pdf.setTextColor(71, 85, 105);
     pdf.setFont('helvetica', 'bold');
     pdf.setFontSize(10);
-    pdf.setTextColor(71, 85, 105);
-    pdf.text(
-      continued ? 'Selected Areas Summary (continued)' : `Selected Areas Summary (${projectSummary.areas.length} areas)`,
-      layout.margin,
-      y
-    );
-    y += 5;
-    y = renderSelectedAreasSummaryTableHeader(pdf, layout, y);
-    pdf.setFont('helvetica', 'normal');
+    pdf.text(title + (continued ? ' (continued)' : combined ? ` (${areas.length} areas)` : ''), layout.margin, y);
+    y += 6;
+    pdf.setFillColor(241, 245, 249);
+    pdf.rect(layout.margin, y - 4, layout.contentWidth, 6, 'F');
     pdf.setFontSize(7.4);
+    labels.forEach((label, i) => pdf.text(label, xs[i], y));
+    y += 6;
+    pdf.setFont('helvetica', 'normal');
     pdf.setTextColor(55, 65, 81);
-  };
-
-  renderTitle(false);
-
-  for (const areaSummary of projectSummary.areas) {
-    let areaLabelPending = true;
-    for (const section of areaSummary.sections) {
-      const rowHeight = getSelectedAreasSummaryRowHeight(pdf, areaSummary, section, columns, areaLabelPending);
-      if (y + rowHeight > layout.contentBottom) {
-        y = startSummaryPage();
-        renderTitle(true);
-      }
-
-      const areaX = layout.margin + 0.5;
-      const createdX = areaX + areaColumnWidth;
-      const sectionX = createdX + createdColumnWidth;
-      const keyX = sectionX + sectionColumnWidth;
-      const itemX = keyX + keyColumnWidth;
-      const commentsX = itemX + subItemColumnWidth;
-      const photosX = commentsX + commentsColumnWidth;
-      const countX = layout.margin + tableWidth - 1;
-      const rowTextY = y;
-
-      if (areaLabelPending) {
-        const areaLines = pdf.splitTextToSize(areaSummary.areaName, areaColumnWidth - 2) as string[];
-        pdf.text(areaLines, areaX, rowTextY);
-        const createdDate = formatDate(areaSummary.createdAt);
-        if (createdDate) {
-          const createdLines = pdf.splitTextToSize(createdDate, createdColumnWidth - 2) as string[];
-          pdf.text(createdLines, createdX, rowTextY);
-        }
-      }
-
-      const sectionLines = pdf.splitTextToSize(section.sectionName, sectionColumnWidth - 2) as string[];
-      pdf.text(sectionLines, sectionX, rowTextY);
-
-      let entryY = rowTextY;
+    pdf.setFontSize(combined ? 7.6 : 8.1);
+  }
+  if (y + 18 > layout.contentBottom) y = nextPage();
+  header(false);
+  for (const area of areas) {
+    let showArea = true;
+    for (const section of area.sections) {
+      let first = true;
       for (const entry of section.entries) {
-        const keyLines = entry.elevationRef
-          ? (pdf.splitTextToSize(entry.elevationRef, keyColumnWidth - 1) as string[])
-          : [];
-        const subItemLines = pdf.splitTextToSize(entry.subItem, subItemColumnWidth - 2) as string[];
-        const commentLines = entry.comment
-          ? (pdf.splitTextToSize(entry.comment, commentsColumnWidth - 2) as string[])
-          : [''];
-        const photoLines = entry.photoRef
-          ? (pdf.splitTextToSize(entry.photoRef, columns.photoColumnWidth - 2) as string[])
-          : [];
-        const usedLines = Math.max(keyLines.length, subItemLines.length, commentLines.length, photoLines.length, 1);
-        if (keyLines.length > 0) {
-          pdf.text(keyLines, keyX, entryY);
+        const cells = [
+          ...(combined ? [area.areaName, formatDate(area.createdAt)] : []),
+          section.sectionName, ...(showKey ? [entry.elevationRef] : []),
+          entry.subItem, entry.comment, entry.photoRef, first ? String(section.issueCount) : '',
+        ].map((value, i) => value ? pdf.splitTextToSize(value, widths[i] - 2) as string[] : []);
+        // The detail block always carries the full comment. Keep the index scannable.
+        const comments = cells[labels.indexOf('COMMENTS')];
+        if (comments.length > 5) comments.splice(4, comments.length - 4, '... see full note in details');
+        const labelCount = combined ? 3 : 1;
+        let offset = 0;
+        let remainingLines = 1;
+        while (remainingLines > 0) {
+          const visible = cells.map((lines, i) => {
+            if (offset && i < labelCount) return lines.length <= offset ? [] : lines.slice(offset);
+            if (combined && i < 2) return showArea ? lines : [];
+            if (i === labelCount - 1) return first || showArea ? lines : [];
+            return lines.slice(offset);
+          });
+          const total = Math.max(1, ...visible.map(lines => lines.length));
+          const capacity = Math.floor((layout.contentBottom - y) / line);
+          // Keep ordinary entries together. Split very long comments only on line boundaries.
+          const fitsFreshPage = total * line <= layout.contentBottom - layout.contentTop - 24;
+          if (capacity < 1 || (!freshPage && capacity < total && fitsFreshPage)) {
+            y = nextPage();
+            header(true);
+            freshPage = true;
+            showArea = true;
+            continue;
+          }
+          const count = Math.min(capacity, total);
+          visible.forEach((lines, i) => {
+            if (lines.length) pdf.text(lines.slice(0, count), xs[i], y, { lineHeightFactor: line * pdf.internal.scaleFactor / pdf.getFontSize() });
+          });
+          freshPage = false;
+          offset += count;
+          remainingLines = total - count;
+          first = false;
+          showArea = false;
+          y += count * line + 1;
         }
-        pdf.text(subItemLines, itemX, entryY);
-        if (entry.comment) {
-          pdf.text(commentLines, commentsX, entryY);
-        }
-        if (photoLines.length > 0) {
-          pdf.text(photoLines, photosX, entryY);
-        }
-        entryY += usedLines * 4.1;
       }
-
-      pdf.text(String(section.issueCount), countX, rowTextY, { align: 'right' });
-
-      y += rowHeight + 3;
-      areaLabelPending = false;
+      pdf.setDrawColor(218, 226, 235);
+      pdf.setLineWidth(0.2);
+      pdf.line(layout.margin, y - 1.5, layout.margin + layout.contentWidth, y - 1.5);
+      y += 2.5;
     }
   }
-
   pdf.setTextColor(0, 0, 0);
   return y + 3;
-}
-
-function renderAreaSummaryBlock(
-  pdf: jsPDF,
-  areaSummary: SummaryArea | undefined,
-  layout: LayoutMetrics,
-  startY: number,
-  startSummaryPage: () => number
-) {
-  if (!areaSummary || areaSummary.sections.length === 0) {
-    return startY;
-  }
-
-  const { tableWidth, sectionColumnWidth, keyColumnWidth, subItemColumnWidth, commentsColumnWidth, photoColumnWidth } = getAreaSummaryColumns(layout);
-  let y = startY;
-
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(10);
-  pdf.setTextColor(71, 85, 105);
-  pdf.text('Area Summary', layout.margin, y);
-  y += 5;
-  y = renderAreaSummaryTableHeader(pdf, layout, y);
-
-  pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(8.1);
-  pdf.setTextColor(55, 65, 81);
-
-  for (const section of areaSummary.sections) {
-    const rowHeight = getAreaSummaryRowHeight(
-      pdf,
-      section,
-      keyColumnWidth,
-      subItemColumnWidth,
-      commentsColumnWidth,
-      photoColumnWidth
-    );
-    if (y + rowHeight > layout.contentBottom) {
-      y = startSummaryPage();
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(10);
-      pdf.setTextColor(71, 85, 105);
-      pdf.text('Area Summary (continued)', layout.margin, y);
-      y += 5;
-      y = renderAreaSummaryTableHeader(pdf, layout, y);
-      pdf.setFont('helvetica', 'normal');
-      pdf.setFontSize(8.1);
-      pdf.setTextColor(55, 65, 81);
-    }
-
-    const rowTextY = y;
-    const sectionX = layout.margin + 0.5;
-    const keyX = sectionX + sectionColumnWidth;
-    const subItemX = keyX + keyColumnWidth;
-    const commentsX = subItemX + subItemColumnWidth;
-    const photosX = commentsX + commentsColumnWidth;
-    const countX = layout.margin + tableWidth - 1;
-
-    pdf.text(section.sectionName, sectionX, rowTextY);
-
-    let entryY = rowTextY;
-    for (const entry of section.entries) {
-      const keyLines = entry.elevationRef
-        ? (pdf.splitTextToSize(entry.elevationRef, keyColumnWidth - 1) as string[])
-        : [];
-      const subItemLines = pdf.splitTextToSize(entry.subItem, subItemColumnWidth - 2) as string[];
-      const commentLines = entry.comment
-        ? (pdf.splitTextToSize(entry.comment, commentsColumnWidth - 2) as string[])
-        : [];
-      const photoRefLines = entry.photoRef
-        ? (pdf.splitTextToSize(entry.photoRef, photoColumnWidth - 1) as string[])
-        : [];
-      const usedLines = Math.max(1, keyLines.length, subItemLines.length, commentLines.length, photoRefLines.length);
-
-      if (keyLines.length > 0) {
-        pdf.text(keyLines, keyX, entryY);
-      }
-      pdf.text(subItemLines, subItemX, entryY);
-      if (commentLines.length > 0) {
-        pdf.text(commentLines, commentsX, entryY);
-      }
-      if (photoRefLines.length > 0) {
-        pdf.text(photoRefLines, photosX, entryY);
-      }
-      entryY += usedLines * 4.1;
-    }
-
-    pdf.text(String(section.issueCount), countX, rowTextY, { align: 'right' });
-    y += rowHeight + 3;
-  }
-
-  pdf.setTextColor(0, 0, 0);
-  return y + 2;
 }
 
 function getAreaElevationDrawing(project: ExportProject, area: ExportArea): FacadeElevationDrawing | null {
@@ -1235,132 +875,94 @@ async function renderAreaElevationReferenceBlock(
   return y + 2;
 }
 
-function renderPhotos(
-  pdf: jsPDF,
-  photos: Array<{ src: string; size: ImageSize }>,
-  photoRefs: string[],
-  startX: number,
-  startY: number,
-  availableWidth: number
+async function renderCheckpointBlock(
+  pdf: jsPDF, checkpoint: Checkpoint, refs: string[], layout: LayoutMetrics,
+  y: number, headingHeight: number, drawHeadings: (y: number) => number,
+  nextPage: () => number
 ) {
-  const grid = getPhotoGridMetrics(availableWidth);
-  const y = startY + 4;
-
-  for (let index = 0; index < photos.length; index += 1) {
-    const col = index % grid.photosPerRow;
-    const row = Math.floor(index / grid.photosPerRow);
-    const x = startX + col * (grid.photoWidth + grid.photoGap);
-    const imageY = y + row * (grid.photoHeight + grid.rowGap);
-    const ref = photoRefs[index];
-    const fitted = fitImageSize(photos[index]?.size ?? { width: 1, height: 1 }, grid.photoWidth, grid.photoHeight);
-    const imageX = x + (grid.photoWidth - fitted.width) / 2;
-    const fittedY = imageY;
-
-    if (ref) {
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(7.2);
-      pdf.setTextColor(71, 85, 105);
-      pdf.text(ref, x, imageY - 1.2);
-      pdf.setTextColor(0, 0, 0);
-    }
-
-    try {
-      pdf.addImage(photos[index].src, 'JPEG', imageX, fittedY, fitted.width, fitted.height);
-    } catch {
-      pdf.setFillColor(229, 231, 235);
-      pdf.roundedRect(x, imageY, grid.photoWidth, grid.photoHeight, IMAGE_RADIUS, IMAGE_RADIUS, 'F');
-    }
+  const x = layout.margin + BODY_INDENT;
+  const width = layout.contentWidth - BODY_INDENT - 2;
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(9);
+  const title = pdf.splitTextToSize(checkpoint.name, width) as string[];
+  pdf.setFont('helvetica', 'italic');
+  pdf.setFontSize(8);
+  const notes = getCheckpointNotesLines(pdf, checkpoint, width);
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(7.8);
+  const files = getCheckpointFileLines(pdf, checkpoint, width);
+  const photos = await preparePdfPhotos(getCheckpointPhotoSources(checkpoint));
+  const grid = getPhotoGridMetrics(width);
+  const rows = [];
+  for (let i = 0; i < photos.length; i += grid.photosPerRow) {
+    const images = photos.slice(i, i + grid.photosPerRow).map((photo, j) => ({
+      src: photo.src, ref: refs[i + j],
+      ...fitImageSize(photo.size, grid.photoWidth, grid.photoHeight),
+    }));
+    rows.push({ images, height: Math.max(...images.map(image => image.height)) });
   }
 
-  const rows = Math.ceil(photos.length / grid.photosPerRow);
-  return y + rows * grid.photoHeight + Math.max(rows - 1, 0) * grid.rowGap + 1.5;
-}
+  const titleHeight = title.length * 4.2;
+  const intro = titleHeight + notes.length * 3.5 + files.length * 3.5;
+  const firstRow = rows.length ? rows[0].height + 5 : 0;
+  const startHeight = intro + firstRow;
+  // Place headings only when the checkpoint can start on the same page.
+  const freshSpace = layout.contentBottom - layout.contentTop - 26;
+  const required = startHeight <= freshSpace ? startHeight : Math.min(intro, titleHeight + 7);
+  y = y + headingHeight + required > layout.contentBottom ? nextPage() : drawHeadings(y);
 
-async function renderCheckpointBlock(
-  pdf: jsPDF,
-  checkpoint: ExportCheckpoint,
-  photoRefs: string[],
-  startX: number,
-  y: number,
-  layout: LayoutMetrics,
-  startCheckpointPage: () => number
-) {
-  const textWidth = layout.contentWidth - BODY_INDENT - 2;
-  const noteLines = getCheckpointNotesLines(pdf, checkpoint, textWidth);
-  const fileLines = getCheckpointFileLines(pdf, checkpoint, textWidth);
-  const photos = await preparePdfPhotos(getCheckpointPhotoSources(checkpoint));
-  const itemX = startX + ITEM_INDENT;
-  const bodyX = startX + BODY_INDENT;
-  const availableWidth = layout.contentWidth - BODY_INDENT - 2;
-
-  const renderCheckpointPrefix = (prefixY: number) => {
-    let nextY = prefixY;
-
+  function heading() {
     pdf.setFont('helvetica', 'normal');
     pdf.setFontSize(9);
-    drawStatusIcon(pdf, checkpoint, itemX, nextY, layout.statusIconRadius);
-    pdf.text(checkpoint.name, itemX + 4, nextY);
-    nextY += 4;
-
-    if (noteLines.length > 0) {
-      pdf.setFont('helvetica', 'italic');
-      pdf.setFontSize(8);
-      pdf.setTextColor(107, 114, 128);
-      pdf.text(noteLines, bodyX, nextY);
-      pdf.setTextColor(0, 0, 0);
-      pdf.setFont('helvetica', 'normal');
-      nextY += noteLines.length * 3.5;
-    }
-
-    if (fileLines.length > 0) {
-      pdf.setFontSize(7.8);
-      pdf.setTextColor(100, 100, 100);
-      pdf.text(fileLines, bodyX, nextY);
-      pdf.setTextColor(0, 0, 0);
-      nextY += fileLines.length * 3.3;
-    }
-
-    return nextY;
-  };
-
-  y = renderCheckpointPrefix(y);
-
-  if (photos.length > 0) {
-    const grid = getPhotoGridMetrics(availableWidth);
-    const minPhotoBlockHeight = 5 + grid.photoHeight + 1.5;
-    const rowUnit = grid.photoHeight + grid.rowGap;
-    let photoIndex = 0;
-
-    while (photoIndex < photos.length) {
-      if (layout.contentBottom - y < minPhotoBlockHeight) {
-        y = renderCheckpointPrefix(startCheckpointPage());
-      }
-
-      const remainingRowsCapacity = Math.max(
-        1,
-        Math.floor((layout.contentBottom - y - 5 + grid.rowGap) / rowUnit)
-      );
-      const rowsLeft = Math.ceil((photos.length - photoIndex) / grid.photosPerRow);
-      const rowsThisPage = Math.min(rowsLeft, remainingRowsCapacity);
-      const photosThisPage = rowsThisPage * grid.photosPerRow;
-
-      y = renderPhotos(
-        pdf,
-        photos.slice(photoIndex, photoIndex + photosThisPage),
-        photoRefs.slice(photoIndex, photoIndex + photosThisPage),
-        bodyX,
-        y,
-        availableWidth
-      );
-      photoIndex += Math.min(photosThisPage, photos.length - photoIndex);
-
-      if (photoIndex < photos.length) {
-        y = renderCheckpointPrefix(startCheckpointPage());
-      }
+    pdf.setTextColor(0, 0, 0);
+    drawStatusIcon(pdf, checkpoint, layout.margin + ITEM_INDENT, y, layout.statusIconRadius);
+    for (const line of title) {
+      pdf.text(line, x, y);
+      y += 4.2;
     }
   }
+  heading();
+  const body = [...notes.map(text => ({ text, note: true })), ...files.map(text => ({ text, note: false }))];
+  for (const [index, line] of body.entries()) {
+    const remaining = (body.length - index) * 3.5;
+    if (y + 3.5 > layout.contentBottom ||
+      (remaining <= 7 && y + remaining + firstRow > layout.contentBottom)) {
+      y = nextPage();
+      heading();
+    }
+    pdf.setFont('helvetica', line.note ? 'italic' : 'normal');
+    pdf.setFontSize(line.note ? 8 : 7.8);
+    pdf.setTextColor(90, 101, 116);
+    pdf.text(line.text, x, y);
+    y += 3.5;
+  }
+  pdf.setTextColor(0, 0, 0);
 
-  return y + ITEM_GAP;
+  for (const row of rows) {
+    if (y + 5 + row.height > layout.contentBottom) {
+      y = nextPage();
+      heading();
+    }
+    const top = y + 5;
+    row.images.forEach((image, col) => {
+      const left = x + col * (grid.photoWidth + grid.photoGap) + (grid.photoWidth - image.width) / 2;
+      if (image.ref) {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(7.2);
+        pdf.setTextColor(71, 85, 105);
+        pdf.text(image.ref, left, top - 1.2);
+        pdf.setTextColor(0, 0, 0);
+      }
+      try {
+        pdf.addImage(image.src, 'JPEG', left, top, image.width, image.height);
+      } catch {
+        pdf.setFillColor(229, 231, 235);
+        pdf.roundedRect(left, top, image.width, image.height, IMAGE_RADIUS, IMAGE_RADIUS, 'F');
+      }
+    });
+    y = top + row.height;
+  }
+  return y + (rows.length ? 6 : ITEM_GAP);
 }
 
 async function renderProjectDetailPages(
@@ -1396,16 +998,17 @@ async function renderProjectDetailPages(
 
   if (project.areas.length > 1 && projectSummary.areas.length > 1) {
     summaryPages.add(pdf.getCurrentPageInfo().pageNumber);
-    renderSelectedAreasSummaryBlock(
+    renderSummary(
       pdf,
-      projectSummary,
+      projectSummary.areas,
       layout,
       introEndY,
       () => {
         pdf.addPage();
         summaryPages.add(pdf.getCurrentPageInfo().pageNumber);
         return layout.contentTop;
-      }
+      },
+      true
     );
     pdf.addPage();
     introEndY = layout.contentTop;
@@ -1437,16 +1040,26 @@ async function renderProjectDetailPages(
     const drawAreaIntro = (baseY: number, includeSummary: boolean) => {
       let y = drawAreaHeader(pdf, area, baseY, layout);
       if (hasAreaNotes && includeSummary) {
-        const noteLines = pdf.splitTextToSize(sanitizeText(area.notes), layout.contentWidth - 2) as string[];
         pdf.setFont('helvetica', 'italic');
         pdf.setFontSize(8.5);
-        pdf.setTextColor(107, 114, 128);
-        pdf.text(noteLines, layout.margin, y);
+        const lines = pdf.splitTextToSize(sanitizeText(area.notes), layout.contentWidth - 2) as string[];
+        for (const line of lines) {
+          if (y + 3.8 > layout.contentBottom) y = startAreaPage(false);
+          pdf.setFont('helvetica', 'italic');
+          pdf.setFontSize(8.5);
+          pdf.setTextColor(107, 114, 128);
+          pdf.text(line, layout.margin, y);
+          y += 3.8;
+        }
         pdf.setTextColor(0, 0, 0);
-        y += noteLines.length * 3.8 + 3;
+        y += 3;
       }
-      if (includeSummary) {
-        y = renderAreaSummaryBlock(pdf, areaSummary, layout, y, () => startAreaPage(false));
+      if (includeSummary && areaSummary) {
+        y = renderSummary(pdf, [areaSummary], layout, y, () => {
+          const top = startAreaPage(false);
+          summaryPages.add(pdf.getCurrentPageInfo().pageNumber);
+          return top;
+        }, false);
       }
       return y;
     };
@@ -1464,26 +1077,6 @@ async function renderProjectDetailPages(
       }
       return drawAreaIntro(layout.contentTop, includeSummary);
     };
-    const drawLocationHeader = (name: string, y: number) => {
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(12);
-      pdf.setTextColor(71, 85, 105);
-      pdf.text(name, layout.margin, y);
-      pdf.setTextColor(0, 0, 0);
-      return y + 7.5;
-    };
-
-    const getFreshAreaStartY = (baseY: number, includeSummary: boolean) => {
-      let freshY = baseY + getAreaHeaderHeight(area);
-      if (hasAreaNotes && includeSummary) {
-        const noteLines = pdf.splitTextToSize(sanitizeText(area.notes), layout.contentWidth - 2) as string[];
-        freshY += noteLines.length * 3.8 + 3;
-      }
-      if (includeSummary) {
-        freshY += estimateAreaSummaryHeight(pdf, areaSummary, layout);
-      }
-      return freshY;
-    };
 
     let y = startAreaPage(true);
     y = await renderAreaElevationReferenceBlock(
@@ -1494,112 +1087,49 @@ async function renderProjectDetailPages(
       y,
       () => startAreaPage(false)
     );
-    const continuedAreaStartY = getFreshAreaStartY(layout.contentTop, false);
-
     for (const location of printableLocations) {
-      const locationHeight = estimateLocationBlockHeight(pdf, location, layout);
-      const maxLocationHeightOnFreshPage = layout.contentBottom - continuedAreaStartY;
-      if (locationHeight <= maxLocationHeightOnFreshPage && y + locationHeight > layout.contentBottom) {
-        y = startAreaPage(false);
-      }
-
-      const firstItem = location.items[0];
-      const firstItemHeight = firstItem ? estimateItemBlockHeight(pdf, firstItem, layout) : 0;
-      const locationHeaderHeight = 7.5;
-      const maxFirstItemHeightOnFreshPage = layout.contentBottom - (continuedAreaStartY + locationHeaderHeight);
-      if (
-        firstItem &&
-        firstItemHeight <= maxFirstItemHeightOnFreshPage &&
-        y + locationHeaderHeight + firstItemHeight > layout.contentBottom
-      ) {
-        y = startAreaPage(false);
-      }
-      if (firstItem) {
-        const firstRenderedCheckpoints = mode === 'issues'
-          ? getUniqueCheckpoints(firstItem.checkpoints).filter((checkpoint) => checkpointShouldRenderAsPdfIssue(checkpoint))
-          : getUniqueCheckpoints(firstItem.checkpoints);
-        const firstCheckpoint = firstRenderedCheckpoints[0];
-        const itemHeaderHeight = GROUP_TO_ITEM_GAP + 1;
-        const firstCheckpointMinimumStartHeight = firstCheckpoint
-          ? estimateCheckpointMinimumStartHeight(pdf, firstCheckpoint, layout.contentWidth - BODY_INDENT - 2)
-          : 0;
-        if (firstCheckpoint && y + locationHeaderHeight + itemHeaderHeight + firstCheckpointMinimumStartHeight > layout.contentBottom) {
-          y = startAreaPage(false);
-        }
-      }
-
-      y = drawLocationHeader(location.name, y);
-
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(12);
+      const locationLines = pdf.splitTextToSize(location.name, layout.contentWidth) as string[];
+      const locationHeight = 7.5 + (locationLines.length - 1) * 5;
+      let showLocation = true;
       for (const item of location.items) {
-        const renderedCheckpoints = mode === 'issues'
-          ? getUniqueCheckpoints(item.checkpoints).filter((checkpoint) => checkpointShouldRenderAsPdfIssue(checkpoint))
-          : getUniqueCheckpoints(item.checkpoints);
-        if (renderedCheckpoints.length === 0) {
-          continue;
-        }
-
-        const printableItem = { ...item, checkpoints: renderedCheckpoints };
-        const itemHeight = estimateItemBlockHeight(pdf, printableItem, layout);
-        const maxItemHeightOnFreshPage = layout.contentBottom - (continuedAreaStartY + locationHeaderHeight);
-        const firstCheckpoint = renderedCheckpoints[0];
-        const firstCheckpointMinimumStartHeight = firstCheckpoint
-          ? estimateCheckpointMinimumStartHeight(pdf, firstCheckpoint, layout.contentWidth - BODY_INDENT - 2)
-          : 0;
-        const itemHeaderHeight = GROUP_TO_ITEM_GAP + 1;
-        if (itemHeight <= maxItemHeightOnFreshPage && y + itemHeight > layout.contentBottom) {
-          y = startAreaPage(false);
-          y = drawLocationHeader(location.name, y);
-        }
-        if (firstCheckpoint && y + itemHeaderHeight + firstCheckpointMinimumStartHeight > layout.contentBottom) {
-          y = startAreaPage(false);
-          y = drawLocationHeader(location.name, y);
-        }
-
+        const checkpoints = getUniqueCheckpoints(item.checkpoints)
+          .filter(checkpoint => mode === 'full' || checkpointShouldRenderAsPdfIssue(checkpoint));
+        if (!checkpoints.length) continue;
         pdf.setFont('helvetica', 'bold');
         pdf.setFontSize(10);
-        pdf.text(item.name, layout.margin + GROUP_INDENT, y);
-        y += GROUP_TO_ITEM_GAP;
-
-        const startCheckpointPage = () => {
-          let nextY = startAreaPage(false);
-          nextY = drawLocationHeader(location.name, nextY);
-          pdf.setFont('helvetica', 'bold');
-          pdf.setFontSize(10);
-          pdf.text(item.name, layout.margin + GROUP_INDENT, nextY);
-          return nextY + GROUP_TO_ITEM_GAP;
-        };
-
-        for (const checkpoint of renderedCheckpoints) {
-          const textWidth = layout.contentWidth - BODY_INDENT - 2;
-          const checkpointHeight = estimateCheckpointBlockHeight(pdf, checkpoint, textWidth);
-          const checkpointMinimumStartHeight = estimateCheckpointMinimumStartHeight(pdf, checkpoint, textWidth);
-          const maxCheckpointHeightOnFreshPage = layout.contentBottom - (continuedAreaStartY + locationHeaderHeight + itemHeaderHeight);
-          if (
-            y + checkpointMinimumStartHeight > layout.contentBottom ||
-            (checkpointHeight <= maxCheckpointHeightOnFreshPage && y + checkpointHeight > layout.contentBottom)
-          ) {
-            y = startAreaPage(false);
-            y = drawLocationHeader(location.name, y);
+        const itemLines = pdf.splitTextToSize(item.name, layout.contentWidth - GROUP_INDENT) as string[];
+        const itemHeight = GROUP_TO_ITEM_GAP + (itemLines.length - 1) * 4.2;
+        let showItem = true;
+        const drawHeadings = (top: number, repeat = false) => {
+          if (showLocation || repeat) {
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(12);
+            pdf.setTextColor(71, 85, 105);
+            pdf.text(locationLines, layout.margin, top);
+            pdf.setTextColor(0, 0, 0);
+            top += locationHeight;
+          }
+          if (showItem || repeat) {
             pdf.setFont('helvetica', 'bold');
             pdf.setFontSize(10);
-            pdf.text(item.name, layout.margin + GROUP_INDENT, y);
-            y += GROUP_TO_ITEM_GAP;
+            pdf.text(itemLines, layout.margin + GROUP_INDENT, top);
+            top += itemHeight;
           }
-
+          return top;
+        };
+        for (const checkpoint of checkpoints) {
+          const headingHeight = (showLocation ? locationHeight : 0) + (showItem ? itemHeight : 0);
           y = await renderCheckpointBlock(
-            pdf,
-            getPrintableCheckpoint(checkpoint),
-            areaPhotoRefs.checkpointPhotoRefs.get(checkpoint.id) ?? [],
-            layout.margin,
-            y,
-            layout,
-            startCheckpointPage
+            pdf, getPrintableCheckpoint(checkpoint), areaPhotoRefs.checkpointPhotoRefs.get(checkpoint.id) ?? [],
+            layout, y, headingHeight, drawHeadings, () => drawHeadings(startAreaPage(false), true)
           );
+          showItem = false;
+          showLocation = false;
         }
-
         y += GROUP_GAP;
       }
-
       y += SECTION_GAP;
     }
   }

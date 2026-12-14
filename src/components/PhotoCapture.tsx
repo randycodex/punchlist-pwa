@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createScaledImageData, fileToPhotoPayload } from '@/lib/photoPayload';
 import { createPortal, flushSync } from 'react-dom';
+import { useCameraControls } from './useCameraControls';
 import { Camera, ChevronLeft, ChevronRight, Paperclip, X, Zap, ZapOff } from 'lucide-react';
 import { PhotoAttachment, FileAttachment } from '@/types';
 
@@ -11,9 +12,6 @@ const PHOTO_INPUT_ACCEPT = 'image/*,.heic,.heif,image/heic,image/heif';
 const HEIC_EXTENSIONS = new Set(['heic', 'heif']);
 const HEIC_MIME_TYPES = new Set(['image/heic', 'image/heif']);
 const MAX_SOURCE_PHOTO_SIZE = 25 * 1024 * 1024;
-
-type TorchCapabilities = MediaTrackCapabilities & { torch?: boolean | boolean[] };
-type TorchConstraintSet = MediaTrackConstraintSet & { torch?: boolean };
 
 function getCameraAccessErrorMessage(error: unknown) {
   const name = error instanceof DOMException ? error.name : error instanceof Error ? error.name : '';
@@ -35,58 +33,6 @@ function getCameraAccessErrorMessage(error: unknown) {
   }
 
   return 'Could not access camera. Try Photo Library.';
-}
-
-function getVideoTrack(stream: MediaStream | null) {
-  return stream?.getVideoTracks()[0] ?? null;
-}
-
-function supportsTorch(stream: MediaStream | null) {
-  const track = getVideoTrack(stream);
-  const capabilities =
-    typeof track?.getCapabilities === 'function' ? (track.getCapabilities() as TorchCapabilities) : null;
-  const torch = capabilities?.torch;
-
-  return Array.isArray(torch) ? torch.includes(true) && torch.includes(false) : torch === true;
-}
-
-async function setStreamTorch(stream: MediaStream | null, enabled: boolean) {
-  const track = getVideoTrack(stream);
-  if (!track || !supportsTorch(stream)) return false;
-
-  await track.applyConstraints({
-    advanced: [{ torch: enabled } as TorchConstraintSet],
-  });
-  return true;
-}
-
-async function configureAutoFocus(stream: MediaStream) {
-  type FocusCapabilities = MediaTrackCapabilities & { focusMode?: string[] };
-  type FocusConstraintSet = MediaTrackConstraintSet & { focusMode?: string };
-
-  const [track] = stream.getVideoTracks();
-  if (!track) return;
-
-  const capabilities =
-    typeof track.getCapabilities === 'function' ? (track.getCapabilities() as FocusCapabilities) : null;
-  if (!capabilities) return;
-
-  const focusMode = capabilities.focusMode;
-  const advanced: FocusConstraintSet[] = [];
-
-  if (Array.isArray(focusMode) && focusMode.includes('continuous')) {
-    advanced.push({ focusMode: 'continuous' });
-  } else if (Array.isArray(focusMode) && focusMode.includes('single-shot')) {
-    advanced.push({ focusMode: 'single-shot' });
-  }
-
-  if (advanced.length === 0) return;
-
-  try {
-    await track.applyConstraints({ advanced });
-  } catch {
-    // Some mobile browsers expose focus capabilities but reject the constraint at runtime.
-  }
 }
 
 interface PhotoCaptureProps {
@@ -142,6 +88,9 @@ export default function PhotoCapture({
   const pinchDistanceRef = useRef<number | null>(null);
   const pinchScaleRef = useRef(1);
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const camera = useCameraControls();
+  const { start: startControls, stop: stopControls, crop: frameCrop } = camera;
+  const nativeInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -161,6 +110,7 @@ export default function PhotoCapture({
   }, []);
 
   const stopCameraStream = useCallback(() => {
+    stopControls();
     const stream = streamRef.current;
     if (videoRef.current) {
       videoRef.current.pause();
@@ -171,7 +121,7 @@ export default function PhotoCapture({
     if (!stream) return;
     stream.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
-  }, []);
+  }, [stopControls]);
 
   const openCamera = useCallback(async () => {
     const sessionId = cameraSessionRef.current + 1;
@@ -213,10 +163,9 @@ export default function PhotoCapture({
         return;
       }
       streamRef.current = stream;
-      setTorchSupported(supportsTorch(stream));
+      setTorchSupported(startControls(stream.getVideoTracks()[0]));
       setTorchOn(false);
       setCameraStreamToken((token) => token + 1);
-      void configureAutoFocus(stream);
     } catch (error) {
       if (cameraSessionRef.current === sessionId) {
         setVideoReady(false);
@@ -230,7 +179,7 @@ export default function PhotoCapture({
         requestTimer = null;
       }
     }
-  }, [stopCameraStream]);
+  }, [stopCameraStream, startControls]);
 
   function closeCamera(discard = false) {
     if (pendingPhotoRef.current && !pendingRecoveryStored.current) {
@@ -276,10 +225,12 @@ export default function PhotoCapture({
   async function toggleTorch() {
     if (torchChanging) return;
 
+    const session = cameraSessionRef.current;
     const nextTorchState = !torchOn;
     setTorchChanging(true);
     try {
-      const changed = await setStreamTorch(streamRef.current, nextTorchState);
+      const changed = await camera.torch(nextTorchState);
+      if (session !== cameraSessionRef.current) return;
       if (!changed) {
         setTorchSupported(false);
         setTorchOn(false);
@@ -293,7 +244,7 @@ export default function PhotoCapture({
       setTorchOn(false);
       setCameraError('Flash is not available on this camera.');
     } finally {
-      setTorchChanging(false);
+      if (session === cameraSessionRef.current) setTorchChanging(false);
     }
   }
 
@@ -327,19 +278,20 @@ export default function PhotoCapture({
 
     pendingCaptureRef.current = true;
     setCapturePending(true);
+    const crop = frameCrop(video);
     const imageData = createScaledImageData(
       video,
-      video.videoWidth,
-      video.videoHeight,
+      crop.width,
+      crop.height,
       maxImageSize,
-      0.72
+      0.72, crop
     );
     const thumbnail = createScaledImageData(
       video,
-      video.videoWidth,
-      video.videoHeight,
+      crop.width,
+      crop.height,
       thumbnailSize,
-      0.6
+      0.6, crop
     );
     pendingCaptureRef.current = false;
     setCapturePending(false);
@@ -352,7 +304,7 @@ export default function PhotoCapture({
     setCameraError(null);
     void persistCapturedPhoto({ id: crypto.randomUUID(), imageData, thumbnail });
     return true;
-  }, [persistCapturedPhoto]);
+  }, [persistCapturedPhoto, frameCrop]);
 
   function captureFromVideo() {
     if (pendingPhotoRef.current) {
@@ -473,6 +425,7 @@ export default function PhotoCapture({
 
   async function handlePhotoSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const selectedFiles = Array.from(e.target.files ?? []);
+    e.target.value = '';
     if (selectedFiles.length === 0) return;
     const selected = selectedFiles.filter((file) => file.size <= MAX_SOURCE_PHOTO_SIZE);
     const oversizedCount = selectedFiles.length - selected.length;
@@ -713,6 +666,8 @@ export default function PhotoCapture({
             <Paperclip className={compactActions ? 'h-4 w-4' : 'h-4.5 w-4.5'} />
           </button>
         )}
+        <input ref={nativeInputRef} type="file" accept="image/*" capture="environment"
+          className="hidden" disabled={readOnly || savingPhotos} onChange={handlePhotoSelect} />
         <input
           ref={cameraInputRef}
           type="file"
@@ -732,7 +687,13 @@ export default function PhotoCapture({
           onClick={(event) => event.stopPropagation()}
         >
           <p className="absolute inset-x-16 top-[calc(env(safe-area-inset-top)+1rem)] z-10 rounded-xl bg-black/60 px-3 py-2 text-center text-sm text-white">{contextLabel}</p>
-          <video ref={videoRef} autoPlay muted playsInline className="absolute inset-0 h-full w-full object-cover" />
+          <video ref={videoRef} autoPlay muted playsInline {...camera.gestures}
+            style={{ transform: `scale(${camera.zoom.digital})` }}
+            className="absolute inset-0 h-full w-full touch-none select-none object-cover" />
+          {videoReady && camera.target && (
+            <div aria-hidden="true" className="pointer-events-none absolute size-16 -translate-x-1/2 -translate-y-1/2 rounded-xl border-2 border-amber-300 shadow-sm"
+              style={{ left: `${camera.target.x * 100}%`, top: `${camera.target.y * 100}%` }} />
+          )}
 
           <div className="absolute inset-x-0 top-0 flex items-center justify-between px-4 pb-4 pt-[calc(env(safe-area-inset-top)+0.75rem)]">
             <button
@@ -759,7 +720,25 @@ export default function PhotoCapture({
             )}
           </div>
 
-          <div className="absolute inset-x-0 bottom-0 px-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] pt-6">
+          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent px-4 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-2">
+            {videoReady && (
+              <div className="relative mb-2 flex items-center justify-center">
+                <div role="group" aria-label="Camera zoom" className="flex rounded-full bg-black/60 p-1 text-sm font-semibold text-white">
+                  {[1, 2, 3].map(level => (
+                    <button type="button" key={level} onClick={() => void camera.changeZoom(level)}
+                      aria-label={`Zoom ${level} times`} aria-pressed={camera.zoom.factor === level}
+                      className={`size-11 rounded-full ${camera.zoom.factor === level ? 'bg-white/20 text-amber-300' : ''}`}>
+                      {level}×
+                    </button>
+                  ))}
+                </div>
+                {(!Number.isInteger(camera.zoom.factor) || camera.zoom.digital > 1.01) && (
+                  <span className="pointer-events-none absolute bottom-full mb-1 rounded-full bg-black/60 px-2 py-1 text-xs text-white">
+                    {Number(camera.zoom.factor.toFixed(2))}×{camera.zoom.digital > 1.01 ? ' digital' : ''}
+                  </span>
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-[64px_1fr_64px] items-center gap-4">
               <div className="flex h-16 w-16 items-center justify-center">
                 {capturedBatch.length > 0 ? (
@@ -778,13 +757,20 @@ export default function PhotoCapture({
                       className="h-full w-full object-cover"
                     />
                   </button>
-                ) : null}
+                ) : (
+                  <button type="button" disabled={savingPhotos || hasPendingPhoto || capturePending}
+                    onClick={() => { closeCamera(true); nativeInputRef.current?.click(); }}
+                    className="flex size-16 flex-col items-center justify-center rounded-xl bg-black/45 text-xs text-white"
+                    aria-label="Use phone camera for one photo">
+                    <Camera className="mb-1 size-5" />Phone
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center justify-center">
                 <button
                   onClick={captureFromVideo}
-                  disabled={savingPhotos || capturePending}
+                  disabled={savingPhotos || capturePending || (videoReady && camera.changing)}
                   className="flex h-20 w-20 items-center justify-center rounded-full border-4 border-white bg-white/20 shadow-[0_0_0_1px_rgba(255,255,255,0.34)] backdrop-blur-sm transition active:scale-95 disabled:opacity-55"
                   aria-label="Capture photo"
                 >
@@ -817,7 +803,11 @@ export default function PhotoCapture({
                 ? 'Starting camera...'
                 : capturedBatch.length > 0
                 ? `${capturedBatch.length} photo${capturedBatch.length === 1 ? '' : 's'} saved on this device`
-                : 'Each photo saves automatically. Tap Done when finished.'}
+                : camera.focusUnavailable
+                ? 'Tap focus unavailable. Try the phone camera.'
+                : camera.canFocus
+                ? 'Pinch to zoom · Tap to focus · Photos save automatically'
+                : 'Pinch to zoom · Photos save automatically'}
             </p>
             {cameraError && (
               <div className="mt-3 flex justify-center">

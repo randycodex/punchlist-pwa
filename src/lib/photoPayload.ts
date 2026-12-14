@@ -3,7 +3,8 @@ export function createScaledImageData(
   sourceWidth: number,
   sourceHeight: number,
   maxSize: number,
-  quality: number
+  quality: number,
+  crop?: { x: number; y: number; width: number; height: number }
 ): string | null {
   const scale = Math.min(1, maxSize / Math.max(sourceWidth, sourceHeight));
   const width = Math.max(1, Math.round(sourceWidth * scale));
@@ -14,7 +15,8 @@ export function createScaledImageData(
   try {
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-    ctx.drawImage(source, 0, 0, width, height);
+    if (crop) ctx.drawImage(source, crop.x, crop.y, crop.width, crop.height, 0, 0, width, height);
+    else ctx.drawImage(source, 0, 0, width, height);
     return canvas.toDataURL('image/jpeg', quality);
   } catch {
     return null;
