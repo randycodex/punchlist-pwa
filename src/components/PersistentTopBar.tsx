@@ -1,6 +1,7 @@
 'use client';
 
 import { getCollaborationDeviceId } from '@/lib/collaboration/deviceIdentity';
+import { SyncDetails } from './SyncDetails';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -157,6 +158,18 @@ export default function PersistentTopBar() {
   const [accessRetry, setAccessRetry] = useState(0);
   const [checkingAccess, setCheckingAccess] = useState(false);
   const [areAreaGroupsCollapsed, setAreAreaGroupsCollapsed] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [online, setOnline] = useState(true);
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    update();
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
+  }, []);
   const [showProfile, setShowProfile] = useState(false);
   const [infoDialog, setInfoDialog] = useState<{ title: string; message: string } | null>(null);
   const [pendingProjectPull, setPendingProjectPull] = useState<PendingSharedPullState | null>(null);
@@ -756,7 +769,12 @@ export default function PersistentTopBar() {
 
   function renderSharedSyncIndicator() {
     const summary = syncProjectId ? projectSyncSummary : sharedSyncSummary;
-    if (summary.pendingCount === 0) return null;
+    if (summary.pendingCount === 0) {
+      const state = localSaveStatus === 'error' ? 'Save error' : !online ? 'Offline'
+        : localSaveStatus !== 'saved' ? 'Saving…' : hasQueuedSync ? 'Queued' : 'Saved';
+      return <button className="h-11 px-1 text-xs font-semibold" aria-label={state + ' · Sync details'}
+        onClick={() => setDetailsOpen(true)}>{state}</button>;
+    }
 
     const needsReview = summary.conflictCount > 0;
     const count = needsReview
@@ -776,8 +794,7 @@ export default function PersistentTopBar() {
         type="button"
         onClick={() => {
           closeHomeMenuOnMobile();
-          if (syncProjectId && !isAreaRoute) void handleProjectSync();
-          else dispatchHomeAction('sync-now');
+          setDetailsOpen(true);
         }}
         className={`flex h-10 min-w-10 shrink-0 items-center justify-center gap-2 rounded-[1rem] px-2.5 transition ${classes}`}
         aria-live="polite"
@@ -800,6 +817,11 @@ export default function PersistentTopBar() {
   const disabledMenuRowClass = `${menuRowClass} disabled:cursor-default disabled:opacity-60`;
   return (
     <div className="persistent-top-bar relative z-30 md:border-b">
+      {detailsOpen && <SyncDetails projectId={syncProjectId || undefined} online={online} signedIn={isSignedIn}
+        close={() => setDetailsOpen(false)} sync={() => {
+          if (syncProjectId && !isAreaRoute) void handleProjectSync();
+          else dispatchHomeAction('sync-now');
+        }} />}
       <div className="top-bar-surface mx-auto flex h-14 w-full max-w-6xl items-center justify-between px-4 sm:px-5">
         <div className="flex min-w-0 items-center gap-3">
           <Link

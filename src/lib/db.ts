@@ -61,6 +61,7 @@ interface SyncMetadataRecord {
 }
 
 export interface PendingSharedAreaSyncRecord {
+  lightweight?: boolean;
   key: string;
   localProjectId: string;
   sharedProjectId: string;
@@ -78,6 +79,7 @@ export interface PendingSharedAreaSyncRecord {
 }
 
 export type PendingSharedAreaSyncInput = {
+  lightweight?: boolean;
   localProjectId: string;
   sharedProjectId: string;
   areaId: string;
@@ -1024,8 +1026,9 @@ export async function getActiveProjectCount(): Promise<number> {
   return activeCount;
 }
 
-export async function saveProject(project: Project): Promise<void> {
-  await runLocalPersistence(() => saveProjectInternal(project, { touch: true }));
+export async function saveProject(project: Project, areaIds?: Iterable<string>): Promise<void> {
+  await runLocalPersistence(() => saveProjectInternal(project, { touch: true, areaIds }));
+  if (areaIds) reportSharedSyncQueueChanged();
 }
 
 /** A network acknowledgement must never replace edits made during its upload. */
@@ -1079,7 +1082,7 @@ export async function acknowledgePublishedSharedProject(published: Project): Pro
 
 export async function saveProjectMetadataOnly(
   project: Project,
-  options: { touch?: boolean } = {}
+  options: { touch?: boolean; areaIds?: Iterable<string> } = {}
 ): Promise<void> {
   await runLocalPersistence(async () => {
     const db = await getDB();
@@ -1088,12 +1091,19 @@ export async function saveProjectMetadataOnly(
       project.updatedAt = new Date();
     }
     const storedProject = cloneProjectWithoutMediaPayload(project);
-    const tx = db.transaction(['projects', 'syncMetadata'], 'readwrite');
-    await tx.objectStore('projects').put(storedProject);
-    if (shouldMarkPending) {
-      await markPendingProjectInStore(tx.objectStore('syncMetadata'), project.id);
+    const tx = db.transaction(['projects', 'syncMetadata', 'sharedAreaSyncQueue'], 'readwrite');
+    try {
+      await tx.objectStore('projects').put(storedProject);
+      if (shouldMarkPending) {
+        await markPendingProjectInStore(tx.objectStore('syncMetadata'), project.id);
+      }
+      await queueSavedAreas(tx.objectStore('sharedAreaSyncQueue'), project, options.areaIds);
+      await tx.done;
+    } catch (error) {
+      try { tx.abort(); } catch {}
+      await tx.done.catch(() => {});
+      throw error;
     }
-    await tx.done;
   });
   reportSharedSyncQueueChanged();
 }
@@ -1388,6 +1398,15 @@ export async function saveDownloadedProjectIfUnchanged(project: Project, expecte
   return saved;
 }
 
+export async function saveReconnectedProject(project: Project, source: Project, areaIds: Set<string>, metadata: boolean) {
+  if (project.id !== source.id || !project.sharedProjectId) throw new Error('Invalid team reconnection.');
+  const saved = await runLocalPersistence(() => saveProjectInternal(project, {
+    touch: true, resetSharedQueues: true, reconnectSource: source, areaIds, reconnectMetadata: metadata,
+  }));
+  if (!saved) throw new Error('The local project changed during reconnection. Reconnect again to include the newest edits.');
+  reportSharedSyncQueueChanged();
+}
+
 export async function saveReviewedSharedProject(project: Project, reviewedSource: Project, areaIds: string[], preserveMetadata: boolean): Promise<boolean> {
   if (project.id !== reviewedSource.id || !project.sharedProjectId || project.sharedProjectId !== reviewedSource.sharedProjectId) {
     throw new Error('The reviewed project no longer matches its team link.');
@@ -1575,7 +1594,7 @@ export async function saveCheckpointInspectionChange(
   }, `checkpoint:${projectId}:${checkpointId}`);
 }
 
-async function saveProjectInternal(project: Project, options: { touch: boolean; expectedToken?: string | null; resetSharedQueues?: boolean; reviewedSource?: Project; reviewedAreaIds?: string[]; reviewedMetadata?: boolean; captureRecovery?: boolean }): Promise<boolean> {
+async function saveProjectInternal(project: Project, options: { touch: boolean; areaIds?: Iterable<string>; reconnectSource?: Project; reconnectMetadata?: boolean; expectedToken?: string | null; resetSharedQueues?: boolean; reviewedSource?: Project; reviewedAreaIds?: string[]; reviewedMetadata?: boolean; captureRecovery?: boolean }): Promise<boolean> {
   const db = await getDB();
   if (options.touch) {
     project.updatedAt = new Date();
@@ -1588,9 +1607,10 @@ async function saveProjectInternal(project: Project, options: { touch: boolean; 
   const drawingStore = tx.objectStore('elevationDrawings');
 
   try {
-    if (options.reviewedSource) {
+    const sourceToCheck = options.reviewedSource ?? options.reconnectSource;
+    if (sourceToCheck) {
       const current = await projectStore.get(project.id);
-      if (!current || projectMetadataSignature(current) !== projectMetadataSignature(options.reviewedSource)) {
+      if (!current || projectMetadataSignature(current) !== projectMetadataSignature(sourceToCheck)) {
         await tx.done;
         return false;
       }
@@ -1637,8 +1657,23 @@ async function saveProjectInternal(project: Project, options: { touch: boolean; 
     if (options.resetSharedQueues) {
       const areas = tx.objectStore('sharedAreaSyncQueue');
       const metadata = tx.objectStore('sharedProjectMetadataSyncQueue');
+      if (options.reconnectSource) {
+        const ids = new Set(options.areaIds);
+        const savedIds = new Set(project.areas.map(area => area.id));
+        const queued = await areas.index('by-local-project').getAll(project.id);
+        const hasMetadata = await metadata.index('by-local-project').count(project.id) > 0;
+        if (queued.length !== ids.size || queued.some(row => !ids.has(row.areaId) || !savedIds.has(row.areaId))
+          || hasMetadata !== options.reconnectMetadata || ((queued.length || hasMetadata) && !project.sharedSnapshotPublishedAt)) {
+          throw new Error('Pending changes could not be safely reconnected. Your original project was kept.');
+        }
+      }
       for (const key of await areas.index('by-local-project').getAllKeys(project.id)) await areas.delete(key);
       for (const key of await metadata.index('by-local-project').getAllKeys(project.id)) await metadata.delete(key);
+      if (options.reconnectMetadata && project.sharedProjectId) {
+        await putPendingSharedProjectMetadataSyncInStore(metadata, {
+          localProjectId: project.id, sharedProjectId: project.sharedProjectId, baseVersion: project.sharedMetadataVersion ?? 0,
+        });
+      }
     }
     if (options.reviewedSource && project.sharedProjectId) {
       const areaStore = tx.objectStore('sharedAreaSyncQueue');
@@ -1709,6 +1744,7 @@ async function saveProjectInternal(project: Project, options: { touch: boolean; 
         })
         .filter((operation): operation is Promise<[string, string]> => operation !== null)
     );
+    await queueSavedAreas(tx.objectStore('sharedAreaSyncQueue'), project, options.areaIds);
     await tx.done;
     return true;
   } catch (error) {
@@ -2092,6 +2128,7 @@ async function putPendingAreaInStore(store: SharedAreaQueueStore, input: Pending
     );
   const record: PendingSharedAreaSyncRecord = {
     key,
+    lightweight: input.lightweight,
     localProjectId: input.localProjectId,
     sharedProjectId: input.sharedProjectId,
     areaId: input.areaId,
@@ -2109,11 +2146,22 @@ async function putPendingAreaInStore(store: SharedAreaQueueStore, input: Pending
   return record;
 }
 
+async function queueSavedAreas(store: SharedAreaQueueStore, project: Project, ids?: Iterable<string>) {
+  if (!ids || !project.sharedProjectId) return;
+  const selected = new Set(ids);
+  for (const area of project.areas) {
+    if (selected.has(area.id)) await queueSavedArea(store, project, area);
+  }
+}
+
 async function queueSavedArea(store: SharedAreaQueueStore, project: Project, area: Area) {
   if (!project.sharedProjectId || !project.sharedSnapshotPublishedAt) return;
   await putPendingAreaInStore(store, {
     localProjectId: project.id,
     sharedProjectId: project.sharedProjectId,
+    lightweight: !area.elevationDrawingId && !area.locations.some(room =>
+      room.items.some(item => item.checkpoints.some(checkpoint =>
+        checkpoint.photos?.length || checkpoint.files?.length))),
     areaId: area.id,
     baseVersion: area.sharedVersion ?? 0,
     basePublishedAt: (area.sharedPublishedAt ?? project.sharedBaselinePublishedAt ?? project.sharedSnapshotPublishedAt).toISOString(),

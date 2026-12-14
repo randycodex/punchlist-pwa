@@ -113,7 +113,7 @@ import {
   isSharedProjectPublishConflictError,
   listSharedProjectBackups,
   publishSharedProjectSnapshot,
-  queueSharedProjectAreaSyncs,
+  resumePendingSharedAreaSyncs,
   removeSharedProjectMember,
   saveAndQueueSharedProjectMetadataSync,
   runCollaborationHealthCheck,
@@ -670,21 +670,16 @@ export default function ProjectDetailPage() {
     projectForAreaCreation.areas.push(...createdAreas);
     applyCheckpointRules(projectForAreaCreation);
     if (newAreaForm.pendingElevationDrawing) {
-      await saveProject(projectForAreaCreation);
+      await saveProject(projectForAreaCreation, createdAreas.map((area) => area.id));
     } else {
-      await saveProjectMetadataOnly(projectForAreaCreation);
+      await saveProjectMetadataOnly(projectForAreaCreation, { areaIds: createdAreas.map((area) => area.id) });
     }
     if (projectForAreaCreation.sharedProjectId && collaborationAuth.isSignedIn && collaborationAuth.user?.id) {
       for (const area of createdAreas) {
         claimAreaOpenInBackground(area.id);
       }
     }
-    await queueSharedProjectAreaSyncs(
-      projectForAreaCreation,
-      createdAreas.map((area) => area.id)
-    ).catch((error) => {
-      console.info('New shared areas remain local until they can be queued:', error);
-    });
+    if (projectForAreaCreation.sharedProjectId) resumePendingSharedAreaSyncs();
     scheduleSync(projectForAreaCreation.id);
     const nextRecentAreaTypeKeys = [
       newAreaForm.areaTypeKey,
@@ -732,10 +727,8 @@ export default function ProjectDetailPage() {
         area.updatedAt = now;
       }
     });
-    await saveProjectMetadataOnly(project);
-    await queueSharedProjectAreaSyncs(project, deletedAreaIds).catch((error) => {
-      console.info('Deleted shared areas remain local until they can be queued:', error);
-    });
+    await saveProjectMetadataOnly(project, { areaIds: deletedAreaIds });
+    if (project.sharedProjectId) resumePendingSharedAreaSyncs();
     scheduleSync(project.id);
     setSelectedAreaIds(new Set());
     setDeleteMode(false);
@@ -836,10 +829,8 @@ export default function ProjectDetailPage() {
     if (!area) return;
     delete area.deletedAt;
     area.updatedAt = new Date();
-    await saveProjectMetadataOnly(project);
-    await queueSharedProjectAreaSyncs(project, [area.id]).catch((error) => {
-      console.info('Restored shared area remains local until it can be queued:', error);
-    });
+    await saveProjectMetadataOnly(project, { areaIds: [area.id] });
+    if (project.sharedProjectId) resumePendingSharedAreaSyncs();
     scheduleSync(project.id);
     setProject({ ...project, areas: [...project.areas] });
   }

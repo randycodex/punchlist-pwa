@@ -28,7 +28,7 @@ import {
   deleteProject,
   createProject,
   createArea,
-  clearPendingSharedSyncsForProject,
+  saveReconnectedProject,
   getPendingSharedAreaSyncsForProject,
   getPendingSharedProjectMetadataSyncForProject,
 } from '@/lib/db';
@@ -114,6 +114,8 @@ import {
   listMySharedProjects,
   listSharedProjectBackups,
   publishSharedProjectSnapshot,
+  resumePendingSharedAreaSyncs,
+  resumePendingSharedProjectMetadataSyncs,
   queueSharedProjectAreaSyncs,
   removeSharedProjectMember,
   saveAndQueueSharedProjectMetadataSync,
@@ -1282,21 +1284,16 @@ export default function ProjectsPage() {
 
     projectForAreaCreation.areas.push(...createdAreas);
     if (newAreaForm.pendingElevationDrawing) {
-      await saveProject(projectForAreaCreation);
+      await saveProject(projectForAreaCreation, createdAreas.map((area) => area.id));
     } else {
-      await saveProjectMetadataOnly(projectForAreaCreation);
+      await saveProjectMetadataOnly(projectForAreaCreation, { areaIds: createdAreas.map((area) => area.id) });
     }
     if (projectForAreaCreation.sharedProjectId && collaborationAuth.isSignedIn && collaborationAuth.user?.id) {
       for (const area of createdAreas) {
         claimAreaOpenInBackground(projectForAreaCreation, area.id);
       }
     }
-    await queueSharedProjectAreaSyncs(
-      projectForAreaCreation,
-      createdAreas.map((area) => area.id)
-    ).catch((error) => {
-      console.info('New shared areas remain local until they can be queued:', error);
-    });
+    if (projectForAreaCreation.sharedProjectId) resumePendingSharedAreaSyncs();
     scheduleSync(projectForAreaCreation.id);
     const nextRecentAreaTypeKeys = [
       newAreaForm.areaTypeKey,
@@ -1418,10 +1415,8 @@ export default function ProjectsPage() {
             referencedDrawingIds.has(drawing.id)
           ),
         };
-        await saveProject(nextProject);
-        await queueSharedProjectAreaSyncs(nextProject, areaIds).catch((error) => {
-          console.info('Permanently deleted shared areas remain local until they can be queued:', error);
-        });
+        await saveProject(nextProject, areaIds);
+        if (nextProject.sharedProjectId) resumePendingSharedAreaSyncs();
         purgedProjects.set(projectId, nextProject);
       }
 
@@ -1624,10 +1619,8 @@ export default function ProjectsPage() {
         area.updatedAt = now;
       }
     });
-    await saveProjectMetadataOnly(singleProject);
-    await queueSharedProjectAreaSyncs(singleProject, deletedAreaIds).catch((error) => {
-      console.info('Deleted shared areas remain local until they can be queued:', error);
-    });
+    await saveProjectMetadataOnly(singleProject, { areaIds: deletedAreaIds });
+    if (singleProject.sharedProjectId) resumePendingSharedAreaSyncs();
     scheduleSync(singleProject.id);
     setSelectedAreaIds(new Set());
     setDeleteMode(false);
@@ -1703,10 +1696,8 @@ export default function ProjectsPage() {
 
     delete area.deletedAt;
     area.updatedAt = new Date();
-    await saveProjectMetadataOnly(project);
-    await queueSharedProjectAreaSyncs(project, [area.id]).catch((error) => {
-      console.info('Restored shared area remains local until it can be queued:', error);
-    });
+    await saveProjectMetadataOnly(project, { areaIds: [area.id] });
+    if (project.sharedProjectId) resumePendingSharedAreaSyncs();
     scheduleSync(project.id);
     setProjects((prev) =>
       prev.map((entry) => (entry.id === project.id ? { ...project, areas: [...project.areas] } : entry))
@@ -2025,9 +2016,10 @@ export default function ProjectsPage() {
     }
 
     if (reusableProject) {
-      await clearPendingSharedSyncsForProject(reusableProject.id);
-    }
-    if (!reusableProject && pulledSnapshot) {
+      await saveReconnectedProject(projectToSave, reusableProject, pendingAreaIds, !!pendingMetadataSync);
+      if (pendingAreaIds.size) resumePendingSharedAreaSyncs();
+      if (pendingMetadataSync) resumePendingSharedProjectMetadataSyncs();
+    } else if (pulledSnapshot) {
       // A first download is not a local edit. Preserve the team's timestamps
       // and do not overwrite a project that appeared while it was loading.
       if (!await saveDownloadedProjectIfUnchanged(projectToSave, null)) {
@@ -2035,12 +2027,6 @@ export default function ProjectsPage() {
       }
     } else {
       await saveProject(projectToSave);
-    }
-    if (pendingMetadataSync) {
-      await saveAndQueueSharedProjectMetadataSync(projectToSave);
-    }
-    if (pendingAreaIds.size > 0) {
-      await queueSharedProjectAreaSyncs(projectToSave, pendingAreaIds);
     }
     scheduleSync(projectToSave.id);
     setProjects((prev) => reusableProject

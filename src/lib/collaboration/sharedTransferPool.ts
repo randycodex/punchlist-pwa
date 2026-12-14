@@ -1,3 +1,4 @@
+import { uploadConcurrency } from '@/lib/syncNetwork';
 import { localAccountKey } from '@/lib/localAccount';
 
 export type TransferPoolLimits = {
@@ -50,10 +51,12 @@ export class SharedTransferPool {
   private deduped = 0;
   private pumping = false;
 
-  constructor(private limits: TransferPoolLimits) {}
+  constructor(private limits: TransferPoolLimits, private readonly adaptive = false) {}
 
   getLimits() {
-    return { ...this.limits };
+    if (!this.adaptive) return { ...this.limits };
+    const maxFiles = uploadConcurrency(this.limits.maxFiles);
+    return { maxFiles, maxBytes: Math.min(this.limits.maxBytes, maxFiles * 4 * 1024 * 1024) };
   }
 
   setLimits(limits: TransferPoolLimits) {
@@ -124,11 +127,12 @@ export class SharedTransferPool {
   }
 
   private canStart(sizeBytes: number) {
-    if (this.activeFiles >= this.limits.maxFiles) return false;
-    if (this.activeFiles > 0 && this.activeBytes + sizeBytes > this.limits.maxBytes) return false;
+    const limits = this.getLimits();
+    if (this.activeFiles >= limits.maxFiles) return false;
+    if (this.activeFiles > 0 && this.activeBytes + sizeBytes > limits.maxBytes) return false;
     // Always allow at least one transfer, even when a single object exceeds the byte budget.
     if (this.activeFiles === 0) return true;
-    return this.activeBytes + sizeBytes <= this.limits.maxBytes;
+    return this.activeBytes + sizeBytes <= limits.maxBytes;
   }
 
   private pump() {
@@ -172,7 +176,7 @@ function poolFor(map: Map<string, SharedTransferPool>, base: string, defaults: T
   const key = localAccountKey(base);
   let pool = map.get(key);
   if (!pool) {
-    pool = new SharedTransferPool(defaults);
+    pool = new SharedTransferPool(defaults, map === uploadPools);
     map.set(key, pool);
   }
   return pool;

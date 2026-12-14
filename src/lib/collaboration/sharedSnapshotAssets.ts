@@ -1,3 +1,4 @@
+import { waitingForWifi, WaitingForWifi } from '@/lib/syncNetwork';
 import { validateSharedAttachmentUpload, type SharedAttachmentKind } from './attachmentLimits';
 import { localAccountKey } from '@/lib/localAccount';
 import { withBrowserLock } from '@/lib/browserLocks';
@@ -387,7 +388,7 @@ export async function buildSharedSnapshotAssetPlan(
 export async function prepareCompactSharedSnapshotPayload(
   project: Project,
   uploadedByUserId: string,
-  options: { areaId?: string } = {}
+  options: { areaId?: string; background?: boolean } = {}
 ) {
   if (!project.sharedProjectId) {
     throw new Error('Share this project before publishing shared data.');
@@ -426,6 +427,7 @@ export async function prepareCompactSharedSnapshotPayload(
   }
 
   const plan = await buildSharedSnapshotAssetPlan(project, data);
+  if (options.background && plan.uploads.length && waitingForWifi()) throw new WaitingForWifi();
   const uploadPool = getSharedUploadPool();
   await runWithConcurrency(plan.uploads, uploadPool.getLimits().maxFiles, async (upload) => {
     const key = assetTransferKey(upload.reference.bucket, upload.reference.path);

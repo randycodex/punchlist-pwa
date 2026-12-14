@@ -84,7 +84,7 @@ describe('shared area upload overlap', () => {
   });
 
   it('overlaps preparation across areas while committing the same project sequentially', async () => {
-    const project = projectWithAreas(['a', 'b', 'c']);
+    const project = projectWithAreas(['a', 'b', 'c', 'd']);
     const records = project.areas.map((area, index) => ({
       key: `k-${area.id}`,
       localProjectId: project.id,
@@ -145,8 +145,11 @@ describe('shared area upload overlap', () => {
     gates.get('a')?.();
     gates.get('b')?.();
     gates.get('c')?.();
-    await expect(flush).resolves.toEqual({ synced: 3, pending: 0, conflicted: 0 });
+    await vi.waitFor(() => expect(gates.has('d')).toBe(true));
     expect(commitOrder).toEqual(['a', 'b', 'c']);
+    gates.get('d')?.();
+    await expect(flush).resolves.toEqual({ synced: 4, pending: 0, conflicted: 0 });
+    expect(commitOrder).toEqual(['a', 'b', 'c', 'd']);
     expect(peakCommit).toBe(1);
   });
 

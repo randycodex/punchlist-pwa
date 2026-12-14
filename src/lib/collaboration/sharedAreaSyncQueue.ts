@@ -1,3 +1,4 @@
+import { uploadConcurrency, WaitingForWifi } from '@/lib/syncNetwork';
 import { withBrowserLock } from '@/lib/browserLocks';
 import {
   completePendingSharedAreaSync,
@@ -94,7 +95,7 @@ function schedulePendingSharedAreaSyncFlush(delayMs = 700) {
       flushRequested = true;
       return;
     }
-    void flushPendingSharedAreaSyncs();
+    if (document.visibilityState !== 'hidden') void flushPendingSharedAreaSyncs();
   }, delayMs);
 }
 
@@ -221,7 +222,8 @@ async function recordSyncFailure(
 
 async function prepareRecord(
   record: PendingSharedAreaSyncRecord,
-  publishedByUserId: string
+  publishedByUserId: string,
+  background: boolean
 ): Promise<PrepareOutcome> {
   if (record.blockedByConflict) {
     return { status: isPendingSharedSyncVersionConflict(record) ? 'conflict' : 'pending' };
@@ -241,6 +243,7 @@ async function prepareRecord(
     const useAreaBase = areaBaseVersion > record.baseVersion && area.sharedPublishedAt;
     const prepared = await prepareSharedProjectAreaSnapshot({
       project,
+      background,
       areaId: record.areaId,
       baseVersion: Math.max(record.baseVersion, areaBaseVersion),
       basePublishedAt: useAreaBase ? area.sharedPublishedAt!.toISOString() : record.basePublishedAt,
@@ -249,6 +252,7 @@ async function prepareRecord(
     });
     return { status: 'ready', value: { record, prepared } };
   } catch (error) {
+    if (error instanceof WaitingForWifi) return { status: 'pending' };
     return { status: await recordSyncFailure(record, error) };
   }
 }
@@ -312,6 +316,12 @@ export async function flushPendingSharedAreaSyncs(localProjectId?: string, areaI
     let pending = 0;
     let conflicted = 0;
     const byProject = new Map<string, PendingSharedAreaSyncRecord[]>();
+    const [, currentProject, currentArea] = (typeof window === 'undefined' ? '' : window.location?.pathname ?? '')
+      .match(/^\/project\/([^/]+)(?:\/area\/([^/]+))?/) ?? [];
+    const priority = (r: PendingSharedAreaSyncRecord) =>
+      r.localProjectId !== currentProject ? 2 : r.areaId === currentArea ? 0 : 1;
+    records.sort((a, b) => priority(a) - priority(b)
+      || Number(!!b.lightweight) - Number(!!a.lightweight));
     for (const record of records) {
       const group = byProject.get(record.localProjectId) ?? [];
       group.push(record);
@@ -319,21 +329,30 @@ export async function flushPendingSharedAreaSyncs(localProjectId?: string, areaI
     }
 
     for (const projectRecords of byProject.values()) {
-      // Overlap media preparation; keep same-project RPC publishes sequential.
-      const outcomes = await mapWithConcurrency(
-        projectRecords,
-        SHARED_AREA_PREPARE_CONCURRENCY,
-        (record) => prepareRecord(record, userId)
-      );
-      for (const outcome of outcomes) {
-        if (outcome.status === 'ready') {
-          const result = await commitPrepared(outcome.value);
-          if (result === 'synced') synced += 1;
-          else if (result === 'conflict') conflicted += 1;
+      // Bound how much media is held before the first durable acknowledgement.
+      for (let start = 0; start < projectRecords.length;) {
+        const limit = uploadConcurrency(SHARED_AREA_PREPARE_CONCURRENCY);
+        let width = 1;
+        // Avoid making text-only edits wait for the first photo-heavy area.
+        while (width < limit && start + width < projectRecords.length
+          && !!projectRecords[start + width].lightweight === !!projectRecords[start].lightweight) width++;
+        // Overlap media preparation; keep same-project RPC publishes sequential.
+        const outcomes = await mapWithConcurrency(
+          projectRecords.slice(start, start + width),
+          width,
+          (record) => prepareRecord(record, userId, !areaId)
+        );
+        for (const outcome of outcomes) {
+          if (outcome.status === 'ready') {
+            const result = await commitPrepared(outcome.value);
+            if (result === 'synced') synced += 1;
+            else if (result === 'conflict') conflicted += 1;
+            else pending += 1;
+          } else if (outcome.status === 'synced') synced += 1;
+          else if (outcome.status === 'conflict') conflicted += 1;
           else pending += 1;
-        } else if (outcome.status === 'synced') synced += 1;
-        else if (outcome.status === 'conflict') conflicted += 1;
-        else pending += 1;
+        }
+        start += width;
       }
     }
     return { synced, pending, conflicted };

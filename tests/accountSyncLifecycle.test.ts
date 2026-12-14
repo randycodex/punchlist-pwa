@@ -54,6 +54,19 @@ afterEach(() => {
 });
 
 describe('account team refresh and independent backup lifecycles', () => {
+  it('slows idle checks, pauses while hidden and resumes immediately', async () => {
+    AccountSync();
+    await vi.advanceTimersByTimeAsync(120_500);
+    expect(m.refresh).toHaveBeenCalledTimes(2);
+    documentTarget.visibilityState = 'hidden';
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(m.refresh).toHaveBeenCalledTimes(2);
+    documentTarget.visibilityState = 'visible';
+    documentTarget.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(m.refresh).toHaveBeenCalledTimes(3);
+  });
+
   it('downloads realtime team changes while a OneDrive backup is still running', async () => {
     let finish!: (result: unknown) => void;
     m.backup.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));

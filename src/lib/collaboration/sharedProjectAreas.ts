@@ -97,6 +97,7 @@ export type PreparedSharedProjectAreaSnapshot = {
 
 /** Load/upload media for one area. Safe to overlap across areas in one project. */
 export async function prepareSharedProjectAreaSnapshot(input: {
+  background?: boolean;
   project: Project;
   areaId: string;
   baseVersion: number;
@@ -125,7 +126,7 @@ export async function prepareSharedProjectAreaSnapshot(input: {
   const scopedProject = scopeProjectToArea(project, area, baseVersion + 1);
   validateProjectIdentity(scopedProject);
   const transfer = projectHasSharedSnapshotAttachments(scopedProject)
-    ? await prepareCompactSharedSnapshotPayload(scopedProject, publishedByUserId, { areaId })
+    ? await prepareCompactSharedSnapshotPayload(scopedProject, publishedByUserId, { areaId, background: input.background })
     : { payload: scopedProject, payloadVersion: 1 };
   return {
     sharedProjectId: project.sharedProjectId,

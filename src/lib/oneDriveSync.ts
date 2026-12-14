@@ -1,3 +1,4 @@
+import { uploadConcurrency } from '@/lib/syncNetwork';
 import { Area, Checkpoint, FileAttachment, Item, Location, PhotoAttachment, Project } from '@/types';
 import { splitFacadeLevels } from '@/lib/areas';
 import { parseProjectPayload, ProjectPayloadValidationError, serializeProjectPayload } from '@/lib/projectPayload';
@@ -761,7 +762,7 @@ async function syncProjectPhotosToOneDrive(
       .filter((photoId): photoId is string => Boolean(photoId))
   );
 
-  await runWithConcurrency(localPhotos.map((photo, index) => ({ photo, index })), 3, async ({ photo, index }) => {
+  await runWithConcurrency(localPhotos.map((photo, index) => ({ photo, index })), uploadConcurrency(3), async ({ photo, index }) => {
     const filename = projectPhotoFilename(project, photo, index);
     if (remoteNames.has(filename) || remotePhotoIds.has(photo.id) || !photo.imageData) {
       return;
@@ -826,7 +827,7 @@ async function backupProjectPhotosToOneDrive(
       .filter((photoId): photoId is string => Boolean(photoId))
   );
 
-  await runWithConcurrency(localPhotos.map((photo, index) => ({ photo, index })), 3, async ({ photo, index }) => {
+  await runWithConcurrency(localPhotos.map((photo, index) => ({ photo, index })), uploadConcurrency(3), async ({ photo, index }) => {
     const filename = projectPhotoFilename(project, photo, index);
     if (remoteNames.has(filename) || remotePhotoIds.has(photo.id)) {
       return;
@@ -1570,7 +1571,7 @@ export async function syncProjectsWithOneDrive(token: OneDriveToken, options: Sy
     }
   }
   const pushQueue = [...localProjectMap.values()].filter((project) => pushProjectIds.has(project.id));
-  await runWithConcurrency(pushQueue, 3, async (project) => {
+  await runWithConcurrency(pushQueue, uploadConcurrency(3), async (project) => {
     const filename = projectJsonFilename(project);
     const remoteEntries = remoteFilesById.get(project.id) ?? [];
     const targetFolderName = resolveRemoteProjectFolderName(project, remoteEntries);

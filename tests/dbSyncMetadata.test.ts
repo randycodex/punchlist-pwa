@@ -11,9 +11,11 @@ import {
   getProject,
   getProjectForArea,
   getProjectMetadata,
+  getPendingSharedAreaSyncsForProject,
   acknowledgePendingBackupRevisions,
   capturePendingBackupRevisions,
   saveProject,
+  saveReconnectedProject,
   saveProjectArea,
   saveProjectAreaMetadataOnly,
   saveProjectMetadataOnly,
@@ -45,6 +47,42 @@ beforeEach(async () => {
 });
 
 describe('durable IndexedDB sync metadata', () => {
+  it.each(['metadata', 'full'])('rolls back the %s save if a later area cannot be queued', async mode => {
+    const project = createProject('Batch');
+    project.sharedProjectId = 'shared';
+    project.sharedSnapshotPublishedAt = new Date();
+    await saveProject(project);
+    project.areas = ['Janitor', 'Refuse'].map((name, i) => createArea(project.id, name, i));
+    const areaIds = project.areas.map(a => a.id);
+    const save = () => mode === 'full' ? saveProject(project, areaIds) : saveProjectMetadataOnly(project, { areaIds });
+    project.areas[1].sharedPublishedAt = new Date(NaN);
+    await expect(save()).rejects.toThrow();
+    expect((await getProjectMetadata(project.id))?.areas).toHaveLength(0);
+    expect(await getPendingSharedAreaSyncsForProject(project.id)).toHaveLength(0);
+    project.areas[1].sharedPublishedAt = new Date();
+    await save();
+    const queued = await getPendingSharedAreaSyncsForProject(project.id);
+    expect(queued.map(row => row.areaId).sort()).toEqual(areaIds.sort());
+    expect(queued.every(row => row.lightweight)).toBe(true);
+  });
+
+  it('keeps pending work when reconnecting would lose a room', async () => {
+    const project = createProject('Reconnect');
+    project.sharedProjectId = 'old';
+    project.sharedSnapshotPublishedAt = new Date();
+    const area = createArea(project.id, 'Janitor', 0);
+    project.areas.push(area);
+    const ids = new Set([area.id]);
+    await saveProject(project, ids);
+    const source = (await getProjectMetadata(project.id))!;
+    const next = { ...source, sharedProjectId: 'new' };
+    await expect(saveReconnectedProject({ ...next, areas: [] }, source, ids, false)).rejects.toThrow();
+    expect((await getProjectMetadata(project.id))?.sharedProjectId).toBe('old');
+    expect((await getPendingSharedAreaSyncsForProject(project.id))[0].sharedProjectId).toBe('old');
+    await saveReconnectedProject(next, source, ids, false);
+    expect((await getPendingSharedAreaSyncsForProject(project.id))[0].sharedProjectId).toBe('new');
+  });
+
   it('atomically marks locally saved projects as pending', async () => {
     const project = createProject('Durable project');
     await saveProject(project);
