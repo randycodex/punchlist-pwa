@@ -680,7 +680,7 @@ export default function ProjectDetailPage() {
   async function handleAddArea(submittedForms?: AreaFormValue[]) {
     if (!project) return;
 
-    const projectForAreaCreation = project;
+    const projectForAreaCreation = { ...project, areas: [...project.areas] };
 
     const areaForms = submittedForms ?? getAreaCreationForms(newAreaForm, buildFacadeLevelOptions(projectForAreaCreation));
     if (areaForms.length === 0) return;
@@ -1997,7 +1997,7 @@ export default function ProjectDetailPage() {
           setShowAddArea(false);
           setNewAreaForm(getDefaultAreaFormValue());
         }}
-        onSubmit={(values) => void handleAddArea(values)}
+        onSubmit={handleAddArea}
         submitLabel="Add"
       />
 

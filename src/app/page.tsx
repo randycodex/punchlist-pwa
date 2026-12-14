@@ -1289,7 +1289,7 @@ export default function ProjectsPage() {
       singleProject;
     if (!targetProject) return;
 
-    const projectForAreaCreation = targetProject;
+    const projectForAreaCreation = { ...targetProject, areas: [...targetProject.areas] };
 
     const areaForms = submittedForms ?? getAreaCreationForms(newAreaForm, buildFacadeLevelOptions(projectForAreaCreation));
     if (areaForms.length === 0) return;
@@ -3695,7 +3695,7 @@ export default function ProjectsPage() {
           setAreaTargetProjectId(null);
           setNewAreaForm(getDefaultAreaFormValue());
         }}
-        onSubmit={(values) => void handleAddArea(values)}
+        onSubmit={handleAddArea}
         submitLabel="Add"
       />
 
