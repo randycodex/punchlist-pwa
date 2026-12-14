@@ -34,6 +34,21 @@ function getDisplayGroupKey(area: Area): AreaGroupKey {
   return getAreaGroupKey(area) === 'units' || getAreaFloor(area) !== null ? 'units' : getAreaGroupKey(area);
 }
 
+function groupFloorAreasByType(areas: Area[]) {
+  const areasByType = new Map<AreaGroupKey, Area[]>();
+  for (const area of areas) {
+    const key = getAreaGroupKey(area);
+    const group = areasByType.get(key);
+    if (group) group.push(area);
+    else areasByType.set(key, [area]);
+  }
+
+  return groupDefinitions.flatMap(({ key, label }) => {
+    const group = areasByType.get(key);
+    return group ? [{ key, label: key === 'units' ? 'Units' : label, areas: group }] : [];
+  });
+}
+
 function FloorAreaGroup({
   projectId, floor, areas, renderArea, selectedAreaIds, onSelectAreas, showFloorSelection,
 }: Pick<AreaGroupListProps, 'projectId' | 'areas' | 'renderArea' | 'selectedAreaIds' | 'onSelectAreas' | 'showFloorSelection'> & {
@@ -47,6 +62,8 @@ function FloorAreaGroup({
   const allSelected = areas.length > 0 && selectedCount === areas.length;
   const SelectionIcon = allSelected ? SquareCheck : selectedCount > 0 ? SquareMinus : Square;
   const Chevron = expanded ? ChevronDown : ChevronRight;
+  const typeGroups = groupFloorAreasByType(areas);
+  const showTypeLabels = typeGroups.length > 1;
 
   useEffect(() => {
     if (!projectId) return;
@@ -94,7 +111,21 @@ function FloorAreaGroup({
       </div>
       <div id={`${id}-areas`} hidden={!expanded}>
         <div className="list-stack px-3 pb-3">
-          {areas.length > 0 ? areas.map((area) => renderArea(area, true)) : (
+          {typeGroups.length > 0 ? typeGroups.map((group) => {
+            const headingId = `${id}-${group.key}-label`;
+            return (
+              <section key={group.key} aria-labelledby={showTypeLabels ? headingId : undefined}>
+                {showTypeLabels && (
+                  <h2 id={headingId} className="mb-2 px-1 text-sm font-semibold text-gray-700 dark:text-gray-300">
+                    {group.label}
+                  </h2>
+                )}
+                <div className="list-stack">
+                  {group.areas.map((area) => renderArea(area, true))}
+                </div>
+              </section>
+            );
+          }) : (
             <p className="px-2 py-2 text-sm text-gray-500 dark:text-gray-400">No areas yet</p>
           )}
         </div>

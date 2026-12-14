@@ -50,6 +50,38 @@ describe('project floor groups', () => {
     expect(markup).not.toContain('Floor -');
   });
 
+  it('groups areas by type within each floor and preserves their order within the type', () => {
+    const project = createProject('Tower');
+    const rooms = [
+      ['Refuse West', 'refuse', '2'],
+      ['Janitor South', undefined, '2'],
+      ['Unit 2B', 'apartment_unit', '2'],
+      ['Janitor North', 'janitor', '2'],
+      ['Main Corridor', 'corridor', '2'],
+      ['Unit 3A', 'apartment_unit', '3'],
+      ['Unit 2A', 'apartment_unit', '2'],
+      ['Refuse East', 'refuse', '2'],
+    ] as const;
+    const areas = rooms.map(([name, areaTypeKey, unitFloor], index) => ({
+      ...createArea(project.id, name, index, { areaTypeKey }),
+      unitFloor,
+    }));
+    const markup = renderToStaticMarkup(createElement(AreaGroupList, {
+      areas,
+      renderArea: (area) => createElement('span', { key: area.id }, area.name),
+    }));
+
+    const typeSections = [...markup.matchAll(/<h2[^>]*>([^<]+)<\/h2><div class="list-stack">(.*?)<\/div><\/section>/g)]
+      .map(([, label, cards]) => [label, [...cards.matchAll(/<span>([^<]+)<\/span>/g)].map(([, name]) => name)]);
+    expect(typeSections).toEqual([
+      ['Units', ['Unit 2B', 'Unit 2A']],
+      ['Corridor', ['Main Corridor']],
+      ['Janitor', ['Janitor South', 'Janitor North']],
+      ['Refuse', ['Refuse West', 'Refuse East']],
+    ]);
+    expect(markup).toContain('Unit 3A');
+  });
+
   it('shows floor selection before the area count, with a mixed state for partially selected floors', () => {
     const project = createProject('Tower');
     project.facadeLevelStart = 10;
