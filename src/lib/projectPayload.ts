@@ -309,14 +309,23 @@ export function serializeProjectPayload(project: Project) {
 }
 
 /** Reject ambiguous identities before maps or compound media keys can lose data. */
-export function validateProjectIdentity(project: Project) {
+export function validateProjectIdentity(project: Project, existing?: Project) {
   const seen = new Set<string>();
-  const check = (kind: string, id: string, parent: string, expected: string) => {
+  // Reserve existing identities during an append without rewriting or rejecting
+  // legacy duplicates that are outside the incoming batch.
+  if (existing) visitProjectIdentities(existing, (kind, id) => seen.add(`${kind}:${id}`));
+  visitProjectIdentities(project, (kind, id, parent, expected) => {
     if (parent !== expected) throw new ProjectPayloadValidationError(`${kind} ${id} belongs to a different parent.`);
     const key = `${kind}:${id}`;
     if (seen.has(key)) throw new ProjectPayloadValidationError(`Duplicate ${kind} ID: ${id}.`);
     seen.add(key);
-  };
+  });
+}
+
+function visitProjectIdentities(
+  project: Project,
+  check: (kind: string, id: string, parent: string, expected: string) => void
+) {
   // Drawings, photos, and files share the same remote attachment-ID directory.
   for (const drawing of project.facadeElevationDrawings ?? []) check('attachment', drawing.id, project.id, project.id);
   for (const area of project.areas) {

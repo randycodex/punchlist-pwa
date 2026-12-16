@@ -1,3 +1,4 @@
+import { validateProjectIdentity } from '@/lib/projectPayload';
 import { isPendingSharedSyncVersionConflict } from '@/lib/collaboration/sharedSyncFailure';
 import { withBrowserLock } from '@/lib/browserLocks';
 import { localAccountKey } from '@/lib/localAccount';
@@ -1386,6 +1387,57 @@ export async function captureLocalProjectSaveToken(projectId: string): Promise<s
   const db = await getDB();
   const current = await db.get('projects', projectId);
   return current ? JSON.stringify(current) : null;
+}
+
+// Insert only new records. Existing media, drafts, queue entries and conflict
+// versions stay in their original stores, even during a partial team pull.
+export async function appendDownloadedAreas(
+  local: Project,
+  additions: Array<{ area: Area; drawings: FacadeElevationDrawing[] }>,
+  expectedToken: string | null
+) {
+  return runLocalPersistence(async () => {
+    const db = await getDB();
+    const tx = db.transaction(['projects', 'checkpointMedia', 'elevationDrawings', 'sharedAreaSyncQueue'], 'readwrite');
+    try {
+      const projects = tx.objectStore('projects');
+      const current = await projects.get(local.id);
+      if (!current?.sharedProjectId || current.sharedProjectId !== local.sharedProjectId || current.deletedAt
+        || JSON.stringify(current) !== expectedToken) {
+        throw new Error('Local work changed. Get Team Updates again.');
+      }
+      const pending = await tx.objectStore('sharedAreaSyncQueue').index('by-local-project').getAll(local.id);
+      const reserved = new Set([...current.areas.map(area => area.id), ...pending.map(row => row.areaId)]);
+      const incoming = additions.filter(({ area }) => !reserved.has(area.id) && !area.deletedAt && !area.purgedAt);
+      if (!incoming.length) {
+        await tx.done;
+        return 0;
+      }
+      const drawings = new Map((current.facadeElevationDrawings ?? []).map(drawing => [drawing.id, drawing]));
+      const newDrawings: FacadeElevationDrawing[] = [];
+      for (const { drawings: references } of incoming) {
+        for (const drawing of references) {
+          if (drawings.has(drawing.id)) continue;
+          drawings.set(drawing.id, drawing);
+          newDrawings.push(drawing);
+        }
+      }
+      const batch = { ...current, areas: incoming.map(entry => entry.area), facadeElevationDrawings: newDrawings };
+      const { storedProject, mediaRecords, elevationDrawingRecords } = serializeProjectForStorage(batch);
+      const next = { ...current, areas: [...current.areas, ...storedProject.areas] };
+      if (newDrawings.length) next.facadeElevationDrawings = [...(current.facadeElevationDrawings ?? []), ...(storedProject.facadeElevationDrawings ?? [])];
+      validateProjectIdentity(storedProject, current);
+      for (const record of mediaRecords) await tx.objectStore('checkpointMedia').add(compactMediaRecord(record));
+      for (const drawing of elevationDrawingRecords) await tx.objectStore('elevationDrawings').add(drawing);
+      await projects.put(next);
+      await tx.done;
+      return incoming.length;
+    } catch (error) {
+      try { tx.abort(); } catch { /* Already aborted. */ }
+      await tx.done.catch(() => {});
+      throw error;
+    }
+  });
 }
 
 /** Apply downloaded data only if no local project write changed its source. */

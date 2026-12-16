@@ -10,6 +10,7 @@ vi.mock('@/lib/collaboration/sharedProjectMetadata', async (original) => ({
   ...await original<object>(), getSharedProjectMetadataSnapshot: mocks.metadata,
 }));
 vi.mock('@/lib/collaboration/sharedProjectAreas', () => ({
+  SHARED_AREA_HYDRATE_CONCURRENCY: 4,
   parseSharedProjectAreaSnapshot: mocks.parseArea,
   parseSharedProjectAreaSnapshots: async (
     rows: SharedProjectAreaSnapshotRow[],
@@ -18,7 +19,7 @@ vi.mock('@/lib/collaboration/sharedProjectAreas', () => ({
     localProject?: Project
   ) => Promise.all(rows.map((row) => mocks.parseArea(row, localProjectId, sharedProjectId, localProject))),
 }));
-import { getIncrementalSharedProjectSnapshot } from '@/lib/collaboration/incrementalSharedProjectSnapshot';
+import { downloadMissingTeamAreas, getIncrementalSharedProjectSnapshot } from '@/lib/collaboration/incrementalSharedProjectSnapshot';
 
 const baseline = '2026-10-01T00:00:00.000Z';
 const accepted = '2026-10-02T00:00:00.000Z';
@@ -65,6 +66,30 @@ beforeEach(() => {
 });
 
 describe('incremental team downloads', () => {
+  it('retrieves only absent IDs with unrelated pending edits and equal publication times', async () => {
+    mocks.pendingAreas.mockResolvedValue([{ areaId: local.areas[0].id, blockedByConflict: true }]);
+    local.areas = local.areas.slice(0, -2);
+    rows[0].version += 1;
+    const { additions } = await downloadMissingTeamAreas(local);
+    expect(additions.map(entry => entry.area.id)).toEqual(['area-0222', 'area-0223']);
+    expect(payloadRequests).toEqual([['area-0222', 'area-0223']]);
+    expect(local.areas[0].notes).toBe('Accepted note');
+  });
+
+  it('keeps successful additions available when another area cannot download', async () => {
+    local.areas.splice(-2);
+    mocks.parseArea.mockRejectedValueOnce(new Error('Attachment unavailable'));
+    const { additions, failed } = await downloadMissingTeamAreas(local);
+    expect(failed).toBe(1);
+    expect(additions.map(entry => entry.area.id)).toEqual(['area-0223']);
+  });
+
+  it('rejects a missing-area download spanning a new baseline', async () => {
+    local.areas.pop();
+    baselineReads = [baseline, newer];
+    await expect(downloadMissingTeamAreas(local)).rejects.toThrow('team project changed');
+  });
+
   it('fetches one changed area in a 224-area project without fetching the baseline payload', async () => {
     rows[100] = { ...rows[100], version: 3, published_at: newer };
     const before = structuredClone(local);

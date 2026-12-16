@@ -4,6 +4,7 @@ import { validLevelRange } from '@/lib/areas';
 
 import { AREA_LOCKING_ENABLED } from '@/lib/collaboration/areaLocking';
 
+import { checkManualTeamUpdates } from '@/features/collaboration/checkManualTeamUpdates';
 import { acknowledgePublishedSharedProject, captureLocalProjectSaveToken, saveDownloadedProjectIfUnchanged, saveReviewedSharedProject } from '@/lib/db';
 
 import { loadProjectForExport } from '@/features/export/loadProjectForExport';
@@ -103,7 +104,6 @@ import {
   getSharedProjectSnapshot,
   isSharedProjectUpdateNewer,
   type SharedProjectUpdateNotice,
-  hasNewerSharedProjectRevisions,
   hasNewerLocalChangesThanSharedSnapshot,
   getCollaborationErrorMessage,
   TEAM_PROJECTS_SIGNIN_HINT,
@@ -2277,26 +2277,25 @@ export default function ProjectsPage() {
 
     setSharedTransferStatus('pulling');
     try {
-      const sourceToken = await captureLocalProjectSaveToken(project.id);
-      const fullProject = await getProject(project.id);
-      if (!fullProject) {
-        throw new Error('Could not load this project.');
-      }
-
-      fullProject.sharedProjectId = project.sharedProjectId;
-      fullProject.sharedProjectLinkedAt = project.sharedProjectLinkedAt;
-      const pendingAreaSyncs = await getPendingSharedAreaSyncsForProject(fullProject.id);
-      const hasPendingAreaSyncs = pendingAreaSyncs.length > 0;
-      if (!hasPendingAreaSyncs && !await hasNewerSharedProjectRevisions(fullProject)) {
-        showMessage('You already have the latest team updates. Your work on this device was not replaced.');
+      const check = await checkManualTeamUpdates(project);
+      if (check.updated) {
+        const { updated, needsReview, message } = check;
+        cacheProjectPreview(updated);
+        setProjects(previous => previous.map(entry => entry.id === updated.id ? updated : entry));
+        if (needsReview) markSharedUpdateAvailable(updated.id, { refresh: false });
+        else clearSharedUpdateAvailable(updated.id);
+        showMessage(message);
         return;
       }
-
-
+      const { sourceToken, hasPendingAreaSyncs } = check;
+      const fullProject = await getProject(project.id);
+      if (!fullProject || fullProject.sharedProjectId !== project.sharedProjectId) {
+        throw new Error('The team link changed. Reopen the project before getting updates.');
+      }
       const result = await getSharedProjectSnapshot(fullProject);
       const hasNewerLocalChanges = hasNewerLocalChangesThanSharedSnapshot(fullProject, result.publishedAt);
       const merge = await mergeSharedProjectAreasWithPendingMetadata(fullProject, result.project);
-      if (hasPendingAreaSyncs || hasNewerLocalChanges || merge.preservedLocalProjectMetadata) {
+      if (hasPendingAreaSyncs || hasNewerLocalChanges || merge.preservedLocalAreaCount || merge.preservedLocalProjectMetadata) {
         setPendingPull({
           localProject: fullProject,
           sharedProject: result.project,
@@ -2327,7 +2326,7 @@ export default function ProjectsPage() {
     } finally {
       setSharedTransferStatus(null);
     }
-  }, [clearSharedUpdateAvailable, collaborationAuth.isSignedIn, setSharedTransferStatus, showMessage]);
+  }, [clearSharedUpdateAvailable, markSharedUpdateAvailable, collaborationAuth.isSignedIn, setSharedTransferStatus, showMessage]);
 
   async function confirmPullSharedProject() {
     if (!pendingPull) return;

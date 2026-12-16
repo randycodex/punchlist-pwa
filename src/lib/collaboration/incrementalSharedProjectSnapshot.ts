@@ -2,7 +2,7 @@ import type { Project } from '@/types';
 import { getPendingSharedAreaSyncsForProject, getPendingSharedProjectMetadataSyncForProject } from '@/lib/db';
 import { getCollaborationSupabaseClient } from './supabaseClient';
 import { applySharedProjectMetadataSnapshot, getSharedProjectMetadataSnapshot } from './sharedProjectMetadata';
-import { parseSharedProjectAreaSnapshots, type SharedProjectAreaSnapshotRow } from './sharedProjectAreas';
+import { parseSharedProjectAreaSnapshot, parseSharedProjectAreaSnapshots, SHARED_AREA_HYDRATE_CONCURRENCY, type SharedProjectAreaSnapshotRow } from './sharedProjectAreas';
 
 type AreaRevision = Pick<SharedProjectAreaSnapshotRow, 'area_id' | 'version' | 'published_at'>;
 const PAGE_SIZE = 500;
@@ -13,17 +13,82 @@ export async function listSharedProjectAreaRevisions(sharedProjectId: string, ba
   if (!supabase) throw new Error('Collaboration is not configured.');
   const revisions: AreaRevision[] = [];
   // Identity order stays stable when an existing area is republished between pages.
-  for (let offset = 0; ; offset += PAGE_SIZE) {
+  for (let offset = 0; ; offset = revisions.length) {
     const result = await supabase.from('shared_project_area_snapshots')
-      .select('area_id, version, published_at').eq('project_id', sharedProjectId)
+      .select('area_id, version, published_at', { count: 'exact' }).eq('project_id', sharedProjectId)
       .gt('published_at', baseline).order('area_id', { ascending: true }).range(offset, offset + PAGE_SIZE - 1);
     if (result.error) {
       if (['42P01', 'PGRST205'].includes(result.error.code)) return null;
       throw result.error;
     }
     revisions.push(...(result.data ?? []));
-    if ((result.data?.length ?? 0) < PAGE_SIZE) return revisions;
+    if (result.count == null) {
+      if ((result.data?.length ?? 0) < PAGE_SIZE) return revisions;
+    } else if (revisions.length >= result.count) {
+      return revisions;
+    } else if (!result.data?.length) {
+      throw new Error('The team area list changed. Get Team Updates again.');
+    }
   }
+}
+
+async function readAreaRows(sharedProjectId: string, baseline: string, changed: AreaRevision[]) {
+  const supabase = getCollaborationSupabaseClient();
+  if (!supabase) throw new Error('Collaboration is not configured.');
+  const rows: SharedProjectAreaSnapshotRow[] = [];
+  for (let offset = 0; offset < changed.length; offset += AREA_BATCH_SIZE) {
+    const batch = changed.slice(offset, offset + AREA_BATCH_SIZE);
+    const result = await supabase.from('shared_project_area_snapshots')
+      .select('project_id, area_id, area_payload, payload_version, version, published_by_user_id, published_at')
+      .eq('project_id', sharedProjectId).in('area_id', batch.map((row) => row.area_id));
+    if (result.error) throw result.error;
+    const received = new Map((result.data ?? []).map((row) => [row.area_id, row]));
+    if (batch.some((revision) => {
+      const row = received.get(revision.area_id);
+      return !row || row.version < revision.version || new Date(row.published_at) <= new Date(baseline);
+    })) return null;
+    rows.push(...(result.data ?? []));
+  }
+
+  return rows;
+}
+
+// An additive pull can run even when other units have unresolved edits.
+// Never infer a deletion or advance the accepted project baseline here.
+export async function downloadMissingTeamAreas(local: Project) {
+  const sharedId = local.sharedProjectId;
+  const supabase = getCollaborationSupabaseClient();
+  if (!sharedId || !supabase || local.deletedAt) throw new Error('Open the active team project to get updates.');
+  const readBaseline = async () => {
+    const result = await supabase.from('shared_project_snapshots').select('published_at')
+      .eq('project_id', sharedId).maybeSingle();
+    if (result.error) throw result.error;
+    return result.data?.published_at;
+  };
+  const baseline = await readBaseline();
+  if (!baseline) throw new Error('Could not verify the shared project. Your local copy was kept.');
+  const revisions = await listSharedProjectAreaRevisions(sharedId, baseline);
+  if (!revisions) throw new Error('Could not verify team area versions. Your local copy was kept.');
+  const existing = new Set(local.areas.map(area => area.id));
+  const missing = revisions.filter(row => !existing.has(row.area_id));
+  if (!missing.length) return { additions: [], failed: 0 };
+  const rows = await readAreaRows(sharedId, baseline, missing);
+  if (!rows) throw new Error('Team areas changed during download. Get Team Updates again.');
+  const additions = [];
+  const failures: unknown[] = [];
+  for (let offset = 0; offset < rows.length; offset += SHARED_AREA_HYDRATE_CONCURRENCY) {
+    const batch = rows.slice(offset, offset + SHARED_AREA_HYDRATE_CONCURRENCY);
+    const results = await Promise.allSettled(batch.map(row =>
+      parseSharedProjectAreaSnapshot(row, local.id, sharedId, local)
+    ));
+    for (const result of results) {
+      if (result.status === 'rejected') failures.push(result.reason);
+      else if (!result.value.area.deletedAt && !result.value.area.purgedAt) additions.push(result.value);
+    }
+  }
+  if (!additions.length && failures.length) throw failures[0];
+  if (await readBaseline() !== baseline) throw new Error('The team project changed. Get Team Updates again.');
+  return { additions, failed: failures.length };
 }
 
 /** Reuse only an accepted, clean local baseline. Dirty copies need the full merge path. */
@@ -67,20 +132,8 @@ export async function getIncrementalSharedProjectSnapshot(local: Project): Promi
   });
   if (revisions.some((row) => (localAreas.get(row.area_id)?.sharedVersion ?? 0) > row.version)) return null;
 
-  const rows: SharedProjectAreaSnapshotRow[] = [];
-  for (let offset = 0; offset < changed.length; offset += AREA_BATCH_SIZE) {
-    const batch = changed.slice(offset, offset + AREA_BATCH_SIZE);
-    const result = await supabase.from('shared_project_area_snapshots')
-      .select('project_id, area_id, area_payload, payload_version, version, published_by_user_id, published_at')
-      .eq('project_id', local.sharedProjectId).in('area_id', batch.map((row) => row.area_id));
-    if (result.error) throw result.error;
-    const received = new Map((result.data ?? []).map((row) => [row.area_id, row]));
-    if (batch.some((revision) => {
-      const row = received.get(revision.area_id);
-      return !row || row.version < revision.version || new Date(row.published_at) <= new Date(baseline);
-    })) return null;
-    rows.push(...(result.data ?? []));
-  }
+  const rows = await readAreaRows(local.sharedProjectId, baseline, changed);
+  if (!rows) return null;
 
   // Changed media still uses the existing content-hash verification and cache.
   // Metadata rules may materialize checkpoints in accepted areas. Copy the

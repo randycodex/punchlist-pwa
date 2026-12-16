@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  appendDownloadedAreas,
+  captureLocalProjectSaveToken,
+  recordPendingSharedAreaSyncFailure,
   createArea,
   createCheckpoint,
   createItem,
@@ -47,6 +50,42 @@ beforeEach(async () => {
 });
 
 describe('durable IndexedDB sync metadata', () => {
+  it('adds missing team areas without replacing a blocked edit or its photo, including on retry', async () => {
+    const project = createProject('Team');
+    project.sharedProjectId = 'shared';
+    project.sharedSnapshotPublishedAt = new Date();
+    const unit = createArea(project.id, '12A', 0);
+    unit.notes = 'Phone edit';
+    const room = createLocation(unit.id, 'Kitchen', 0);
+    const item = createItem(room.id, 'Wall', 0);
+    const checkpoint = createCheckpoint(item.id, 'Paint', 0);
+    checkpoint.photos.push(createPhotoAttachment(checkpoint.id, 'local-photo'));
+    item.checkpoints.push(checkpoint);
+    room.items.push(item);
+    unit.locations.push(room);
+    project.areas.push(unit);
+    await saveProject(project, [unit.id]);
+    const [queued] = await getPendingSharedAreaSyncsForProject(project.id);
+    await recordPendingSharedAreaSyncFailure(queued.key, queued.clientId, 'Needs review', true);
+    const before = await getPendingSharedAreaSyncsForProject(project.id);
+    const token = await captureLocalProjectSaveToken(project.id);
+    const additions = [
+      { area: { ...unit, notes: 'Team edit', locations: [] }, drawings: [] },
+      { area: createArea(project.id, 'Refuse', 1), drawings: [] },
+      { area: createArea(project.id, 'Janitor', 2), drawings: [] },
+    ];
+    expect(await appendDownloadedAreas(project, additions, token)).toBe(2);
+    await expect(appendDownloadedAreas(project, additions, token)).rejects.toThrow('Local work changed');
+    expect(await appendDownloadedAreas(project, additions, await captureLocalProjectSaveToken(project.id))).toBe(0);
+    const saved = (await getProject(project.id))!;
+    expect(saved.areas.map(area => area.name)).toEqual(['12A', 'Refuse', 'Janitor']);
+    expect(saved.areas[0].notes).toBe('Phone edit');
+    expect(saved.areas[0].locations[0].items[0].checkpoints[0].photos[0].imageData).toBe('local-photo');
+    expect(await getPendingSharedAreaSyncsForProject(project.id)).toEqual(before);
+    expect(saved.sharedSnapshotPublishedAt).toEqual(project.sharedSnapshotPublishedAt);
+    await deleteProject(project.id);
+  });
+
   it.each(['metadata', 'full'])('rolls back the %s save if a later area cannot be queued', async mode => {
     const project = createProject('Batch');
     project.sharedProjectId = 'shared';
