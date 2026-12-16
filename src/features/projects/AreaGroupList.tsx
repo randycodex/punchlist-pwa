@@ -157,7 +157,7 @@ export default function AreaGroupList(props: Props) {
     const allIssues = issues.every(areaId => selectedAreaIds?.has(areaId));
     return (
       <section key={key} id={panel + '-section'} className={nested ? 'scroll-mt-20' : 'inspection-location-surface rounded-3xl scroll-mt-2'}>
-        <div className={`flex items-center gap-1 rounded-2xl ${nested ? 'soft-control' : 'sticky top-0 z-10 inspection-location-surface'}`}>
+        <div className={`flex items-center gap-1 rounded-2xl ${nested ? 'soft-control' : 'inspection-location-surface'}`}>
           <button type="button" aria-expanded={open} aria-controls={panel}
             aria-label={group.label + ' ' + entries.length + (entries.length === 1 ? ' area' : ' areas')}
             onClick={() => toggleGroup(key)}
