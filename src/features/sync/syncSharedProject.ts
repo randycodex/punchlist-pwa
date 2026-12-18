@@ -1,3 +1,5 @@
+import { hasLocalInspectionChanges } from '@/features/collaboration/localAreaChanges';
+import { refreshSharedProject } from './refreshSharedProject';
 import { validateProjectIdentity } from '@/lib/projectPayload';
 import { repairDuplicateCheckpointIdentities } from '@/lib/checkpointIdentityRepair';
 import { acknowledgePublishedSharedProject } from '@/lib/db';
@@ -14,6 +16,7 @@ import {
   getSharedProjectSnapshotMetadata,
   getCollaborationErrorMessage,
   hasNewerLocalChangesThanSharedSnapshot,
+  hasNewerSharedProjectRevisions,
   isSharedSnapshotNewer,
   publishSharedProjectSnapshot,
   releaseAllMySharedProjectAreaClaims,
@@ -23,7 +26,7 @@ import { pushQueuedSharedChanges } from '@/features/collaboration/pushQueuedShar
 import { isCollaborationCapacityError } from '@/lib/collaboration/request';
 
 export type SharedProjectSyncResult =
-  | { status: 'synced'; releasedAreaCount: number; sharedUpdatesAvailable?: boolean }
+  | { status: 'synced'; releasedAreaCount: number; sharedUpdatesAvailable?: boolean; receivedUpdates?: boolean }
   | { status: 'review'; pull: PendingSharedPullState }
   | { status: 'pending'; message: string };
 
@@ -85,10 +88,7 @@ async function syncSharedProjectOnce(
   const metadata = await getSharedProjectSnapshotMetadata(sharedProjectId);
   const sharedUpdatesAvailableAtStart = Boolean(metadata && isSharedSnapshotNewer(project, metadata.publishedAt));
 
-  // The versioned area and metadata writes detect conflicts in the edits being
-  // sent. Updates elsewhere in a large project must not require downloading
-  // every area and photo before this device can send and release its own areas.
-  // A new project still needs the full publish/pull baseline checks.
+  // Send and release saved changes before checking incoming area versions.
   if (!project.sharedSnapshotPublishedAt) {
     project = await getProject(localProjectId);
     if (!project || project.sharedProjectId !== sharedProjectId) {
@@ -157,20 +157,43 @@ async function syncSharedProjectOnce(
   if (remainingAreas.length || remainingMetadata) {
     return { status: 'pending', message: 'New local changes arrived during sync. Sync this project again to send them before releasing its areas.' };
   }
+  if (hasLocalInspectionChanges(verifiedProject)) {
+    setStage('reviewing saved area edits');
+    const local = await getProject(localProjectId);
+    if (!local || local.deletedAt || local.sharedProjectId !== sharedProjectId) {
+      return { status: 'pending', message: 'The team link changed. Reopen this project before syncing.' };
+    }
+    return { status: 'review', pull: await getPendingSharedPullState(local, 'manual-pull') };
+  }
   setStage('confirming the saved team copy');
   const latestMetadata = await getSharedProjectSnapshotMetadata(sharedProjectId);
   if (!latestMetadata) {
     return { status: 'pending', message: 'Could not verify the team copy after sending. Its areas stayed locked; sync this project again.' };
   }
   if (verifiedProject && latestMetadata && hasNewerLocalChangesThanSharedSnapshot(verifiedProject, latestMetadata.publishedAt)) {
+    if (await hasNewerSharedProjectRevisions(verifiedProject)) {
+      const local = await getProject(localProjectId);
+      if (local?.sharedProjectId === sharedProjectId && !local.deletedAt) {
+        return { status: 'review', pull: await getPendingSharedPullState(local, 'manual-pull') };
+      }
+    }
     return { status: 'pending', message: 'This project still has local changes to send. Its areas stayed locked.' };
   }
 
   setStage('releasing saved areas');
   const released = await releaseAllMySharedProjectAreaClaims(sharedProjectId, localProjectId);
-  return {
-    status: 'synced',
-    releasedAreaCount: released.releasedCount,
-    ...((sharedUpdatesAvailableAtStart || isSharedSnapshotNewer(verifiedProject, latestMetadata.publishedAt)) ? { sharedUpdatesAvailable: true } : {}),
-  };
+  setStage('receiving team updates');
+  // Our own upload can advance the project date past another inspector's edit.
+  // Check individual area versions even when the project date looks current.
+  try {
+    const incoming = await refreshSharedProject(localProjectId, () => true, undefined, sharedProjectId);
+    return {
+      status: 'synced',
+      releasedAreaCount: released.releasedCount,
+      ...(incoming === 'updated' ? { receivedUpdates: true } : {}),
+      ...(incoming === 'review' || incoming === 'deferred' ? { sharedUpdatesAvailable: true } : {}),
+    };
+  } catch (error) {
+    return { status: 'pending', message: `Your changes were sent. Could not receive team updates. ${getCollaborationErrorMessage(error)} Try Get Team Updates again.` };
+  }
 }

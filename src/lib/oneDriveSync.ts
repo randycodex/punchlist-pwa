@@ -1,3 +1,4 @@
+import { mergeById } from './mergeById';
 import { uploadConcurrency } from '@/lib/syncNetwork';
 import { Area, Checkpoint, FileAttachment, Item, Location, PhotoAttachment, Project } from '@/types';
 import { splitFacadeLevels } from '@/lib/areas';
@@ -1092,22 +1093,6 @@ function isRightNewer(
 
 function sortBySortOrder<T extends { sortOrder: number }>(items: T[]) {
   return [...items].sort((left, right) => left.sortOrder - right.sortOrder);
-}
-
-function mergeById<T extends { id: string }>(
-  localItems: T[] = [],
-  remoteItems: T[] = [],
-  mergeItem: (localItem: T, remoteItem: T) => T
-) {
-  const merged = new Map<string, T>();
-  for (const item of remoteItems) {
-    merged.set(item.id, item);
-  }
-  for (const localItem of localItems) {
-    const remoteItem = merged.get(localItem.id);
-    merged.set(localItem.id, remoteItem ? mergeItem(localItem, remoteItem) : localItem);
-  }
-  return [...merged.values()];
 }
 
 function mergePhotos(localPhotos: PhotoAttachment[] = [], remotePhotos: PhotoAttachment[] = []) {

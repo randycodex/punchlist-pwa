@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  refresh: vi.fn(),
   getAllProjects: vi.fn(),
   getProject: vi.fn(),
   getProjectMetadata: vi.fn(),
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   saveDownloaded: vi.fn(),
 }));
 
+vi.mock('@/features/sync/refreshSharedProject', () => ({ refreshSharedProject: mocks.refresh }));
 vi.mock('@/lib/db', () => ({
   getAllProjects: mocks.getAllProjects,
   getProject: mocks.getProject,
@@ -52,6 +54,7 @@ const project = {
 describe('selected shared project sync', () => {
   beforeEach(() => {
     Object.values(mocks).forEach((mock) => mock.mockReset());
+    mocks.refresh.mockResolvedValue('current');
     mocks.getProject.mockResolvedValue(project);
     mocks.getProjectMetadata.mockResolvedValue(project);
     mocks.getAllProjects.mockResolvedValue([project]);
@@ -79,7 +82,22 @@ describe('selected shared project sync', () => {
     expect(mocks.releaseClaims).toHaveBeenCalledWith('selected-team', 'selected-project');
   });
 
-  it('sends and releases two owned areas in a 193-area project without downloading or merging the other areas', async () => {
+  it('checks incoming versions even when our own upload made the project date current', async () => {
+    mocks.refresh.mockResolvedValue('updated');
+    await expect(syncSharedProject(project.id, 'user-1')).resolves.toMatchObject({ status: 'synced', receivedUpdates: true });
+    expect(mocks.refresh).toHaveBeenCalledWith(project.id, expect.any(Function), undefined, project.sharedProjectId);
+    expect(mocks.releaseClaims).toHaveBeenCalledBefore(mocks.refresh);
+  });
+
+  it('reports a failed download separately after a successful send', async () => {
+    mocks.refresh.mockRejectedValue(new Error('Network unavailable'));
+    await expect(syncSharedProject(project.id, 'user-1')).resolves.toMatchObject({
+      status: 'pending', message: expect.stringContaining('Your changes were sent. Could not receive'),
+    });
+  });
+
+  it('sends and releases two owned areas before checking other changes in a 193-area project', async () => {
+    mocks.refresh.mockResolvedValue('review');
     const largeProject = { ...project, areas: Array.from({ length: 193 }, (_, i) => ({
       id: `area-${i}`, name: `Unit ${i}`, locations: [], sharedVersion: 1,
     })) };
@@ -113,6 +131,7 @@ describe('selected shared project sync', () => {
   });
 
   it('does not let a concurrent update in another area prevent verified releases', async () => {
+    mocks.refresh.mockResolvedValue('deferred');
     mocks.getMetadata.mockResolvedValueOnce({ publishedAt: '2026-01-01T12:00:00.000Z' })
       .mockResolvedValueOnce({ publishedAt: '2026-01-01T12:00:01.000Z' });
     await expect(syncSharedProject(project.id, 'user-1')).resolves.toMatchObject({

@@ -1,3 +1,8 @@
+import { hasLocalAreaChanges } from './localAreaChanges';
+import { readTeamRevisionsForMerge } from '@/lib/collaboration/incrementalSharedProjectSnapshot';
+import { isPendingSharedSyncVersionConflict } from '@/lib/collaboration/sharedSyncFailure';
+import { validateProjectIdentity } from '@/lib/projectPayload';
+import { combineTeamArea } from './combineTeamArea';
 import { mergeCheckpointRules } from '@/lib/checkpointRules';
 import { getSharedProjectSnapshot, hasNewerLocalChangesThanSharedSnapshot } from '@/lib/collaboration';
 import {
@@ -5,7 +10,8 @@ import {
   getPendingSharedAreaSyncsForProject,
   getPendingSharedProjectMetadataSyncForProject,
 } from '@/lib/db';
-import type { Area, Project } from '@/types';
+import { getAreaStats, type Area, type Project } from '@/types';
+import { getAreaTypeDefinition } from '@/lib/areas';
 
 export type PendingSharedPullReason = 'manual-pull' | 'publish-conflict';
 
@@ -16,6 +22,7 @@ export type PendingSharedPullState = {
   publishedAt: string;
   hasNewerLocalChanges: boolean;
   conflictingAreaNames: string[];
+  combinedAreaNames?: string[];
   preservedLocalAreaIds: string[];
   preservedLocalAreaCount: number;
   preservedLocalProjectMetadata: boolean;
@@ -122,7 +129,7 @@ export function mergeSharedProjectAreas(
       return preserveLocalAreaWithRemoteRevision(localArea, remoteArea);
     }
 
-    const localChanged = changedAfter(localArea, baselineMs);
+    const localChanged = hasLocalAreaChanges(localArea, localProject) || changedAfter(localArea, baselineMs);
     const remoteChanged = changedAfter(remoteArea, baselineMs);
     if (localChanged && remoteChanged) {
       conflictingAreaNames.push(localArea.name || remoteArea.name);
@@ -207,12 +214,43 @@ export async function getPendingSharedPullState(
   localProject: Project,
   reason: PendingSharedPullReason
 ): Promise<PendingSharedPullState> {
-  const result = await getSharedProjectSnapshot(localProject);
+  const queue = await getPendingSharedAreaSyncsForProject(localProject.id);
+  const conflicts = new Set(queue.filter(row => row.sharedProjectId === localProject.sharedProjectId
+    && isPendingSharedSyncVersionConflict(row) && !row.readyAfterConflictReview).map(row => row.areaId));
+  const forceRead = new Set(conflicts);
+  for (const area of localProject.areas) {
+    if (hasLocalAreaChanges(area, localProject)) forceRead.add(area.id);
+  }
+  const result = await readTeamRevisionsForMerge(localProject, forceRead)
+    ?? await getSharedProjectSnapshot(localProject);
   const merge = await mergeSharedProjectAreasWithPendingMetadata(localProject, result.project);
+  const localById = new Map(localProject.areas.map(area => [area.id, area]));
+  const teamById = new Map(result.project.areas.map(area => [area.id, area]));
+  const preserved = new Set(merge.preservedLocalAreaIds);
+  const combined: string[] = [];
+  let received = 0;
+  merge.resolutionProject.areas = merge.resolutionProject.areas.map(area => {
+    const local = localById.get(area.id);
+    const team = teamById.get(area.id);
+    if (!preserved.has(area.id)) {
+      if (!local || local.sharedVersion !== team?.sharedVersion
+        || local.sharedPublishedAt?.getTime() !== team?.sharedPublishedAt?.getTime()
+        || local.updatedAt.getTime() !== team?.updatedAt.getTime()) received++;
+      return area;
+    }
+    if (!local || !team) return area;
+    const teamAdvanced = (team.sharedVersion ?? 0) > (local.sharedVersion ?? 0);
+    if (!conflicts.has(area.id) && !teamAdvanced) return area;
+    combined.push(local.name);
+    return combineTeamArea(local, team);
+  });
+  if (combined.length) validateProjectIdentity(merge.resolutionProject);
   return {
     localProject,
     sharedProject: result.project,
     ...merge,
+    appliedRemoteAreaCount: received,
+    combinedAreaNames: combined,
     publishedAt: result.publishedAt,
     hasNewerLocalChanges: hasNewerLocalChangesThanSharedSnapshot(localProject, result.publishedAt),
     reason,
@@ -228,13 +266,26 @@ export function formatPendingSharedPullMessage(pendingPull: PendingSharedPullSta
     + (areaNames.length > 5 ? `, and ${areaNames.length - 5} more` : '');
   const parts = [`${projectName}: team updates are ready.`];
   const changes: string[] = [];
+  const affectedTypes = new Set(pendingPull.localProject.areas
+    .filter(area => pendingPull.preservedLocalAreaIds.includes(area.id) && area.areaTypeKey)
+    .map(area => area.areaTypeKey));
+  for (const type of affectedTypes) {
+    const count = (project: Project) => project.areas.reduce((sum, area) =>
+      area.areaTypeKey === type && !area.deletedAt ? sum + getAreaStats(area).issues : sum, 0);
+    const before = count(pendingPull.localProject);
+    const after = count(pendingPull.resolutionProject);
+    const label = getAreaTypeDefinition(type).label;
+    changes.push(`${label} issues: ${before} on this device → ${after} after applying`);
+  }
   if (namedAreas) changes.push(`Your work will stay in: ${namedAreas}.`);
   if (pendingPull.appliedRemoteAreaCount > 0) {
     changes.push(`Load team updates for ${namedAreas ? 'the other ' : ''}${pendingPull.appliedRemoteAreaCount} area${pendingPull.appliedRemoteAreaCount === 1 ? '' : 's'}.`);
   }
   if (pendingPull.preservedLocalProjectMetadata) changes.push('Your edited project details will stay.');
   if (changes.length) parts.push(changes.join('\n'));
-  if (pendingPull.conflictingAreaNames.length > 0) {
+  if (pendingPull.combinedAreaNames?.length) {
+    parts.push(`Combine changes in ${pendingPull.combinedAreaNames.join(', ')}. Keep both sets of notes, photos and files, honor recorded deletions, and use the latest checkpoint status. Check the combined areas before sending.`);
+  } else if (pendingPull.conflictingAreaNames.length > 0) {
     const names = pendingPull.conflictingAreaNames.slice(0, 5).join(', ')
       + (pendingPull.conflictingAreaNames.length > 5 ? `, and ${pendingPull.conflictingAreaNames.length - 5} more` : '');
     parts.push(`Review: ${names}. Both versions changed; your complete versions will be kept. Team room and item edits in these areas are not combined.`);
@@ -244,6 +295,9 @@ export function formatPendingSharedPullMessage(pendingPull: PendingSharedPullSta
 }
 
 export function formatPendingSharedPullSuccessMessage(pendingPull: PendingSharedPullState) {
+  if (pendingPull.combinedAreaNames?.length) {
+    return `Combined changes in ${pendingPull.combinedAreaNames.join(', ')}. Your previous copy is saved on this device. Review the areas, then tap Sync This Team Project to send them.`;
+  }
   if (pendingPull.conflictingAreaNames.length > 0) {
     return `Team updates loaded. Your versions of ${pendingPull.conflictingAreaNames.slice(0, 5).join(', ')}${pendingPull.conflictingAreaNames.length > 5 ? `, and ${pendingPull.conflictingAreaNames.length - 5} more` : ''} were kept. Review those areas, then tap Sync This Team Project to send your work and release your locks.`;
   }

@@ -326,12 +326,12 @@ export default function PersistentTopBar() {
           return;
         }
         if (result.sharedUpdatesAvailable) markSharedUpdateAvailable(syncProjectId);
-        // Sending our areas does not mean other team updates were downloaded.
+        else clearSharedUpdateAvailable(syncProjectId);
         window.dispatchEvent(new CustomEvent('punchlist-project-synced', { detail: { projectId: syncProjectId } }));
         queuePendingSync(syncProjectId);
         setSyncStatus('pending');
         setInfoDialog({ title: 'Sync This Team Project',
-          message: `${project.projectName}: your team changes were sent${result.releasedAreaCount ? `; ${result.releasedAreaCount} area${result.releasedAreaCount === 1 ? '' : 's'} released` : ''}. ${result.sharedUpdatesAvailable ? 'Team updates are available. Use Get Team Updates to download them. ' : ''}A separate OneDrive backup is queued for the background. Use OneDrive Sync / Backup to check or retry the backup.` });
+          message: `${project.projectName}: your team changes were sent${result.releasedAreaCount ? `; ${result.releasedAreaCount} area${result.releasedAreaCount === 1 ? '' : 's'} released` : ''}. ${result.sharedUpdatesAvailable ? 'Use Get Team Updates to review remaining changes. ' : result.receivedUpdates ? 'Team updates downloaded. ' : 'Team updates checked. '}A separate OneDrive backup is queued for the background. Use OneDrive Sync / Backup to check or retry the backup.` });
         window.dispatchEvent(new Event('punchlist-team-sync-completed'));
         return;
       }

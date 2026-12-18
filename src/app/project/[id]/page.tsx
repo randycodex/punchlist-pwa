@@ -61,7 +61,6 @@ import {
   formatPendingSharedPullMessage,
   formatPendingSharedPullSuccessMessage,
   getPendingSharedPullState,
-  mergeSharedProjectAreasWithPendingMetadata,
   type PendingSharedPullState,
 } from '@/features/collaboration/manualSharedPull';
 import {
@@ -103,11 +102,9 @@ import {
   getCollaborationProfileDisplayName,
   getSharedProjectMembers,
   getSharedProjectBackupSnapshot,
-  getSharedProjectSnapshot,
   getSharedProjectSnapshotMetadata,
   isSharedProjectUpdateNewer,
   type SharedProjectUpdateNotice,
-  hasNewerLocalChangesThanSharedSnapshot,
   isSharedSnapshotNewer,
   isSharedProjectPublishConflictError,
   listSharedProjectBackups,
@@ -1057,28 +1054,19 @@ export default function ProjectDetailPage() {
       if (!fullProject || fullProject.sharedProjectId !== project.sharedProjectId) {
         throw new Error('The team link changed. Reopen the project before getting updates.');
       }
-      const result = await getSharedProjectSnapshot(fullProject);
-      const hasNewerLocalChanges = hasNewerLocalChangesThanSharedSnapshot(fullProject, result.publishedAt);
-      const merge = await mergeSharedProjectAreasWithPendingMetadata(fullProject, result.project);
-      if (hasPendingAreaSyncs || hasNewerLocalChanges || merge.preservedLocalAreaCount || merge.preservedLocalProjectMetadata) {
-        setPendingPull({
-          localProject: fullProject,
-          sharedProject: result.project,
-          ...merge,
-          publishedAt: result.publishedAt,
-          hasNewerLocalChanges,
-          reason: 'manual-pull',
-        });
+      const pull = await getPendingSharedPullState(fullProject, 'manual-pull');
+      if (hasPendingAreaSyncs || pull.hasNewerLocalChanges || pull.preservedLocalAreaCount || pull.preservedLocalProjectMetadata) {
+        setPendingPull(pull);
         return;
       }
 
-      if (!await saveDownloadedProjectIfUnchanged(result.project, sourceToken)) {
+      if (!await saveDownloadedProjectIfUnchanged(pull.resolutionProject, sourceToken)) {
         throw new Error('Local work changed while team updates were loading. Your current project was kept. Get updates again to review the latest changes.');
       }
       clearSharedUpdateAvailable(fullProject.id);
-      cacheProjectPreview(result.project);
-      setProject({ ...result.project, areas: [...result.project.areas] });
-      showMessage(`Team updates applied from ${new Date(result.publishedAt).toLocaleString()}.`);
+      cacheProjectPreview(pull.resolutionProject);
+      setProject({ ...pull.resolutionProject, areas: [...pull.resolutionProject.areas] });
+      showMessage(`Team updates applied from ${new Date(pull.publishedAt).toLocaleString()}.`);
     } catch (error) {
       console.error('Failed to pull shared project:', error);
       showMessage(getCollaborationErrorMessage(error, 'Failed to pull shared data. Please try again.'));

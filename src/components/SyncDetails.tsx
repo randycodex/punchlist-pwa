@@ -9,6 +9,7 @@ import {
 import { getSharedUploadPool } from '@/lib/collaboration/sharedTransferPool';
 import { connectionInfo, setWifiOnly, waitingForWifi, wifiOnly } from '@/lib/syncNetwork';
 import { resumePendingSharedAreaSyncs } from '@/lib/collaboration/sharedAreaSyncQueue';
+import { isPendingSharedSyncVersionConflict } from '@/lib/collaboration/sharedSyncFailure';
 import { hasPendingSyncState } from '@/lib/pendingSync';
 
 async function readQueue(projectId?: string) {
@@ -22,7 +23,9 @@ async function readQueue(projectId?: string) {
   return rows.map(row => {
     const project = projects.get(row.localProjectId);
     const name = 'areaId' in row && typeof row.areaId === 'string' ? project?.areas.get(row.areaId) ?? 'Area' : 'Project details';
-    return { ...row, title: [project?.name, name].filter(Boolean).join(' · ') };
+    const ready = 'readyAfterConflictReview' in row && row.readyAfterConflictReview === true;
+    const review = !ready && isPendingSharedSyncVersionConflict(row);
+    return { ...row, ready, review, title: [project?.name, name].filter(Boolean).join(' · ') };
   }).sort((a, b) => Number(b.blockedByConflict) - Number(a.blockedByConflict));
 }
 
@@ -56,6 +59,7 @@ export function SyncDetails({ projectId, online, signedIn, close, sync }: {
     };
   }, [projectId]);
 
+  const needsReview = rows?.some(row => row.review);
   const backup = !signedIn || status === 'needs-auth' ? 'Sign in to back up'
     : status === 'error' ? 'Needs attention' : status === 'syncing' ? 'Sync in progress'
     : hasPendingSyncState() ? 'Changes waiting' : 'No changes queued';
@@ -75,8 +79,10 @@ export function SyncDetails({ projectId, online, signedIn, close, sync }: {
         {rows?.length === 0 && <p>No team changes queued</p>}
         {rows?.map(row => <div key={row.key} className="border-b border-gray-400/30 py-2 break-words">
           <p>{row.title}</p>
-          <p className={row.blockedByConflict ? 'text-red-500' : 'opacity-75'}>
-            {row.blockedByConflict ? 'Needs review' : 'Queued'}{row.lastError && ' · ' + row.lastError}
+          <p className={row.blockedByConflict && !row.ready ? 'text-red-500' : 'opacity-75'}>
+            {row.ready ? 'Updates applied · Sync now to send reviewed changes'
+              : row.review ? 'Needs review · The team also edited this area or project.'
+              : (row.blockedByConflict ? 'Needs attention' : 'Queued') + (row.lastError ? ' · ' + row.lastError : '')}
           </p>
         </div>)}
       </div>
@@ -95,7 +101,7 @@ export function SyncDetails({ projectId, online, signedIn, close, sync }: {
       {error && <p role="alert">{error}</p>}
       <button className="mt-4 mb-[env(safe-area-inset-bottom)] h-12 w-full rounded-xl bg-blue-600 font-semibold text-white disabled:opacity-50"
         disabled={!online || localSaveStatus !== 'saved' || status === 'syncing' || !!sharedTransferStatus}
-        onClick={() => { close(); sync(); }}>Sync now</button>
+        onClick={() => { close(); sync(); }}>{needsReview ? 'Sync and review changes' : 'Sync now'}</button>
     </dialog>
   );
 }

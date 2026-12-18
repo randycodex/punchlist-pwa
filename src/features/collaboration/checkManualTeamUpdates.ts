@@ -1,3 +1,4 @@
+import { hasLocalInspectionChanges } from './localAreaChanges';
 import { downloadMissingTeamAreas } from '@/lib/collaboration/incrementalSharedProjectSnapshot';
 import { hasNewerSharedProjectRevisions } from '@/lib/collaboration/sharedProjectSnapshots';
 import {
@@ -20,7 +21,7 @@ export async function checkManualTeamUpdates(project: Project) {
     throw new Error('Reopen the project to check the team link.');
   }
   const pending = await getPendingSharedAreaSyncsForProject(updated.id);
-  const hasPendingAreaSyncs = pending.length > 0;
+  const hasPendingAreaSyncs = pending.length > 0 || hasLocalInspectionChanges(updated);
   const needsReview = failed > 0 || hasPendingAreaSyncs || await hasNewerSharedProjectRevisions(updated);
   if (added || failed || !needsReview) {
     const message = added

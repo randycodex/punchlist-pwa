@@ -104,6 +104,14 @@ export async function getIncrementalSharedProjectSnapshot(local: Project): Promi
     getPendingSharedAreaSyncsForProject(local.id), getPendingSharedProjectMetadataSyncForProject(local.id),
   ]);
   if (pendingAreas.length || pendingMetadata) return null;
+  return readTeamRevisionsForMerge(local);
+}
+
+// Only use this candidate through the guarded merge. Local rows without a
+// newer team version may still contain work that has never been uploaded.
+export async function readTeamRevisionsForMerge(local: Project, forceRead = new Set<string>()) {
+  if (!local.sharedProjectId || local.deletedAt || !local.sharedSnapshotPublishedAt) return null;
+  const localBaseline = local.sharedBaselinePublishedAt;
   const supabase = getCollaborationSupabaseClient();
   if (!supabase) throw new Error('Collaboration is not configured.');
   const readBaseline = async () => {
@@ -113,7 +121,9 @@ export async function getIncrementalSharedProjectSnapshot(local: Project): Promi
     return result.data?.published_at;
   };
   const baseline = await readBaseline();
-  if (!baseline || new Date(baseline).getTime() !== new Date(localBaseline).getTime()) return null;
+  if (!baseline) return null;
+  const baselineMs = new Date(baseline).getTime();
+  if (localBaseline ? baselineMs !== localBaseline.getTime() : baselineMs > local.sharedSnapshotPublishedAt.getTime()) return null;
 
   const [revisions, metadata] = await Promise.all([
     listSharedProjectAreaRevisions(local.sharedProjectId, baseline),
@@ -121,6 +131,7 @@ export async function getIncrementalSharedProjectSnapshot(local: Project): Promi
   ]);
   if (!revisions) return null;
   const localAreas = new Map(local.areas.map((area) => [area.id, area]));
+  if (localAreas.size !== local.areas.length) return null;
   const remoteIds = new Set(revisions.map((row) => row.area_id));
   // A removed overlay can indicate a concurrent baseline replacement. Never
   // certify local-only data as the server copy in that situation.
@@ -128,7 +139,7 @@ export async function getIncrementalSharedProjectSnapshot(local: Project): Promi
     && !remoteIds.has(area.id))) return null;
   const changed = revisions.filter((row) => {
     const area = localAreas.get(row.area_id);
-    return !area || area.sharedVersion !== row.version || area.sharedPublishedAt?.getTime() !== new Date(row.published_at).getTime();
+    return forceRead.has(row.area_id) || !area || area.sharedVersion !== row.version || area.sharedPublishedAt?.getTime() !== new Date(row.published_at).getTime();
   });
   if (revisions.some((row) => (localAreas.get(row.area_id)?.sharedVersion ?? 0) > row.version)) return null;
 

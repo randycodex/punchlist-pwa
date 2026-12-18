@@ -11,11 +11,13 @@ import { getPendingSharedPullState } from '@/features/collaboration/manualShared
 export async function refreshSharedProject(
   projectId: string,
   canApply: () => boolean = () => true,
-  areaId?: string
+  areaId?: string,
+  expectedSharedProjectId?: string
 ): Promise<'current' | 'updated' | 'review' | 'deferred'> {
   const sourceToken = await captureLocalProjectSaveToken(projectId);
   const metadata = await getProjectMetadata(projectId);
   if (!metadata?.sharedProjectId || metadata.deletedAt || !canApply()) return 'deferred';
+  if (expectedSharedProjectId && metadata.sharedProjectId !== expectedSharedProjectId) return 'deferred';
   if (!await hasNewerSharedProjectRevisions(metadata, areaId)) return 'current';
   const [pendingAreas, pendingMetadata, drafts] = await Promise.all([
     getPendingSharedAreaSyncsForProject(projectId),
@@ -24,7 +26,7 @@ export async function refreshSharedProject(
   ]);
   if (pendingAreas.length || pendingMetadata || drafts) return 'review';
   const project = await getProject(projectId);
-  if (!project || !canApply()) return 'deferred';
+  if (!project || project.sharedProjectId !== metadata.sharedProjectId || project.deletedAt || !canApply()) return 'deferred';
   const pull = await getPendingSharedPullState(project, 'manual-pull');
   if (pull.hasNewerLocalChanges || pull.conflictingAreaNames.length
     || pull.preservedLocalAreaCount || pull.preservedLocalProjectMetadata) return 'review';
