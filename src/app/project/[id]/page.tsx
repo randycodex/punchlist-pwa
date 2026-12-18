@@ -22,11 +22,12 @@ import { Area, Project, checkpointHasIssue, getReviewMetrics } from '@/types';
 import {
   getProject,
   getProjectMetadata,
+  getProjectForTeamReview,
   saveProject,
   saveProjectMetadataOnly,
   createArea,
 } from '@/lib/db';
-import { cacheProjectPreview, getCachedProjectPreview } from '@/lib/projectNavigationCache';
+import { cacheProjectPreview, cloneProjectPreview, getCachedProjectPreview } from '@/lib/projectNavigationCache';
 import { readLocalStorage, writeLocalStorage } from '@/lib/browserStorage';
 import AreaEditorModal from '@/components/AreaEditorModal';
 import ProjectEditModal from '@/components/ProjectEditModal';
@@ -1050,22 +1051,22 @@ export default function ProjectDetailPage() {
         return;
       }
       const { sourceToken, hasPendingAreaSyncs } = check;
-      const fullProject = await getProject(project.id);
-      if (!fullProject || fullProject.sharedProjectId !== project.sharedProjectId) {
+      const reviewSource = await getProjectForTeamReview(project.id);
+      if (!reviewSource || reviewSource.sharedProjectId !== project.sharedProjectId) {
         throw new Error('The team link changed. Reopen the project before getting updates.');
       }
-      const pull = await getPendingSharedPullState(fullProject, 'manual-pull');
+      const pull = await getPendingSharedPullState(reviewSource, 'manual-pull');
       if (hasPendingAreaSyncs || pull.hasNewerLocalChanges || pull.preservedLocalAreaCount || pull.preservedLocalProjectMetadata) {
         setPendingPull(pull);
         return;
       }
 
-      if (!await saveDownloadedProjectIfUnchanged(pull.resolutionProject, sourceToken)) {
+      if (!await saveDownloadedProjectIfUnchanged(pull.resolutionProject, sourceToken, { teamPull: true })) {
         throw new Error('Local work changed while team updates were loading. Your current project was kept. Get updates again to review the latest changes.');
       }
-      clearSharedUpdateAvailable(fullProject.id);
+      clearSharedUpdateAvailable(reviewSource.id);
       cacheProjectPreview(pull.resolutionProject);
-      setProject({ ...pull.resolutionProject, areas: [...pull.resolutionProject.areas] });
+      setProject(cloneProjectPreview(pull.resolutionProject));
       showMessage(`Team updates applied from ${new Date(pull.publishedAt).toLocaleString()}.`);
     } catch (error) {
       console.error('Failed to pull shared project:', error);
@@ -1087,7 +1088,7 @@ export default function ProjectDetailPage() {
         throw new Error('Local work changed after this merge was prepared. Your current project was kept. Get team updates again to review a fresh merge.');
       }
       clearSharedUpdateAvailable(pullState.localProject.id);
-      setProject({ ...pullState.resolutionProject, areas: [...pullState.resolutionProject.areas] });
+      setProject(cloneProjectPreview(pullState.resolutionProject));
       showMessage(formatPendingSharedPullSuccessMessage(pullState));
     } catch (error) {
       console.error('Failed to pull shared project:', error);

@@ -4,7 +4,7 @@ import {
   createProject, createArea, createLocation, createItem, createCheckpoint, createPhotoAttachment,
   deleteProject, deleteProjectIfUnchanged, getPendingSharedAreaSyncsForProject,
   getPendingSharedProjectMetadataSyncForProject, getPendingSharedProjectRecoveryIds,
-  getProject, getSharedProjectRecoveryMetadata, getSharedProjectRecoveryPreview,
+  getProject, getProjectForTeamReview, getSharedProjectRecoveryMetadata, getSharedProjectRecoveryPreview,
   getSharedProjectRecoveryProject, listSharedProjectRecoveries, recordSharedProjectRecoveryBackupFailure,
   saveAreaNotes, saveDownloadedProjectIfUnchanged, saveProjectPreserveTimestamps,
   saveProjectMetadataWithSharedSync, saveReviewedSharedProject,
@@ -107,6 +107,37 @@ describe('durable local team recovery', () => {
     expect(await getPendingSharedProjectMetadataSyncForProject(project.id)).toEqual(originalMetadata);
   });
 
+  it('rolls back earlier batches, backups and pending edits when a later recovery part fails', async () => {
+    const { project } = await fixture();
+    const item = project.areas[0].locations[0].items[0];
+    for (let i = 0; i < 18; i++) {
+      const point = createCheckpoint(item.id, 'Extra ' + i, i + 1);
+      point.photos.push(createPhotoAttachment(point.id, 'data:image/jpeg;base64,QQ=='));
+      item.checkpoints.push(point);
+    }
+    await saveProjectPreserveTimestamps(project);
+    const queue = await getPendingSharedAreaSyncsForProject(project.id);
+    const source = (await getProjectForTeamReview(project.id))!;
+    const resolution = structuredClone(source);
+    for (const point of resolution.areas[0].locations[0].items[0].checkpoints) point.photos = [];
+    let firstPartId = '';
+    const add = IDBObjectStore.prototype.add;
+    const failure = vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(function (this: IDBObjectStore, value, key) {
+      if (this.name === 'sharedProjectRecovery' && value.recoveryId) {
+        if (firstPartId) throw new DOMException('No space', 'QuotaExceededError');
+        firstPartId = value.id;
+      }
+      return add.call(this, value, key);
+    });
+    try { await expect(saveReviewedSharedProject(resolution, source, [], false)).rejects.toThrow('No space'); }
+    finally { failure.mockRestore(); }
+    expect(firstPartId).toBeTruthy();
+    expect(await rawRecord('sharedProjectRecovery', firstPartId)).toBeUndefined();
+    expect(await getProject(project.id)).toEqual(project);
+    expect(await getPendingSharedAreaSyncsForProject(project.id)).toEqual(queue);
+    expect(await listSharedProjectRecoveries(project.sharedProjectId!)).toEqual([]);
+  });
+
   it('rolls back the safety copy too if applying downloaded photos fails', async () => {
     const { project, area } = await fixture();
     const put = IDBObjectStore.prototype.put;
@@ -115,6 +146,8 @@ describe('durable local team recovery', () => {
       return put.call(this, value, key);
     });
     const resolution = structuredClone(project); resolution.projectName = 'Changed';
+    const point = resolution.areas[0].locations[0].items[0].checkpoints[0];
+    point.photos.push(createPhotoAttachment(point.id, 'data:image/jpeg;base64,Qg=='));
     try { await expect(saveReviewedSharedProject(resolution, project, [area.id], true)).rejects.toThrow('Media write failed'); }
     finally { failure.mockRestore(); }
     expect(await getProject(project.id)).toEqual(project);

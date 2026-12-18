@@ -23,6 +23,7 @@ import {
   getAllProjects,
   getProject,
   getProjectMetadata,
+  getProjectForTeamReview,
   saveProject,
   saveProjectMetadataOnly,
   saveProjectPreserveTimestamps,
@@ -144,6 +145,7 @@ import {
 import { applyTemplateToArea } from '@/lib/template';
 import {
   cacheProjectPreview,
+  cloneProjectPreview,
   getCachedProjectPreviews,
   removeCachedProjectPreview,
   replaceProjectPreviewCache,
@@ -2288,25 +2290,25 @@ export default function ProjectsPage() {
         return;
       }
       const { sourceToken, hasPendingAreaSyncs } = check;
-      const fullProject = await getProject(project.id);
-      if (!fullProject || fullProject.sharedProjectId !== project.sharedProjectId) {
+      const reviewSource = await getProjectForTeamReview(project.id);
+      if (!reviewSource || reviewSource.sharedProjectId !== project.sharedProjectId) {
         throw new Error('The team link changed. Reopen the project before getting updates.');
       }
-      const pull = await getPendingSharedPullState(fullProject, 'manual-pull');
+      const pull = await getPendingSharedPullState(reviewSource, 'manual-pull');
       if (hasPendingAreaSyncs || pull.hasNewerLocalChanges || pull.preservedLocalAreaCount || pull.preservedLocalProjectMetadata) {
         setPendingPull(pull);
         return;
       }
 
-      if (!await saveDownloadedProjectIfUnchanged(pull.resolutionProject, sourceToken)) {
+      if (!await saveDownloadedProjectIfUnchanged(pull.resolutionProject, sourceToken, { teamPull: true })) {
         throw new Error('Local work changed while team updates were loading. Your current project was kept. Get updates again to review the latest changes.');
       }
-      clearSharedUpdateAvailable(fullProject.id);
+      clearSharedUpdateAvailable(reviewSource.id);
       cacheProjectPreview(pull.resolutionProject);
       setProjects((prev) =>
         prev.map((entry) =>
-          entry.id === fullProject.id
-            ? { ...pull.resolutionProject, areas: [...pull.resolutionProject.areas] }
+          entry.id === reviewSource.id
+            ? cloneProjectPreview(pull.resolutionProject)
             : entry
         )
       );
@@ -2334,7 +2336,7 @@ export default function ProjectsPage() {
       setProjects((prev) =>
         prev.map((entry) =>
           entry.id === pullState.localProject.id
-            ? { ...pullState.resolutionProject, areas: [...pullState.resolutionProject.areas] }
+            ? cloneProjectPreview(pullState.resolutionProject)
             : entry
         )
       );

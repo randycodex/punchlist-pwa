@@ -7,6 +7,7 @@ import { mergeCheckpointRules } from '@/lib/checkpointRules';
 import { getSharedProjectSnapshot, hasNewerLocalChangesThanSharedSnapshot } from '@/lib/collaboration';
 import {
   completePendingSharedAreaSync,
+  hydrateTeamReviewAreas,
   getPendingSharedAreaSyncsForProject,
   getPendingSharedProjectMetadataSyncForProject,
 } from '@/lib/db';
@@ -221,8 +222,12 @@ export async function getPendingSharedPullState(
   for (const area of localProject.areas) {
     if (hasLocalAreaChanges(area, localProject)) forceRead.add(area.id);
   }
-  const result = await readTeamRevisionsForMerge(localProject, forceRead)
-    ?? await getSharedProjectSnapshot(localProject);
+  // Keep bytes for changed areas through hash reuse and conflict comparison.
+  // A replaced baseline still needs all media for the original full merge.
+  const incremental = await readTeamRevisionsForMerge(localProject, forceRead,
+    ids => hydrateTeamReviewAreas(localProject, ids));
+  localProject = incremental?.reviewSource ?? await hydrateTeamReviewAreas(localProject);
+  const result = incremental ?? await getSharedProjectSnapshot(localProject);
   const merge = await mergeSharedProjectAreasWithPendingMetadata(localProject, result.project);
   const localById = new Map(localProject.areas.map(area => [area.id, area]));
   const teamById = new Map(result.project.areas.map(area => [area.id, area]));

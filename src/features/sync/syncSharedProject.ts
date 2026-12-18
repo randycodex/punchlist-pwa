@@ -9,6 +9,7 @@ import {
   getPendingSharedProjectMetadataSyncForProject,
   getProject,
   getProjectMetadata,
+  getProjectForTeamReview,
   captureLocalProjectSaveToken,
   saveDownloadedProjectIfUnchanged,
 } from '@/lib/db';
@@ -136,7 +137,7 @@ async function syncSharedProjectOnce(
       }
       if (pushed.conflictedAreaCount > 0 || pushed.metadataConflicted) {
         setStage('loading conflicting team changes for review');
-        const currentProject = await getProject(localProjectId);
+        const currentProject = await getProjectForTeamReview(localProjectId);
         if (!currentProject || currentProject.sharedProjectId !== sharedProjectId) {
           return { status: 'pending', message: 'The local project or team link changed during sync. No area locks were released.' };
         }
@@ -159,7 +160,7 @@ async function syncSharedProjectOnce(
   }
   if (hasLocalInspectionChanges(verifiedProject)) {
     setStage('reviewing saved area edits');
-    const local = await getProject(localProjectId);
+    const local = await getProjectForTeamReview(localProjectId);
     if (!local || local.deletedAt || local.sharedProjectId !== sharedProjectId) {
       return { status: 'pending', message: 'The team link changed. Reopen this project before syncing.' };
     }
@@ -172,7 +173,7 @@ async function syncSharedProjectOnce(
   }
   if (verifiedProject && latestMetadata && hasNewerLocalChangesThanSharedSnapshot(verifiedProject, latestMetadata.publishedAt)) {
     if (await hasNewerSharedProjectRevisions(verifiedProject)) {
-      const local = await getProject(localProjectId);
+      const local = await getProjectForTeamReview(localProjectId);
       if (local?.sharedProjectId === sharedProjectId && !local.deletedAt) {
         return { status: 'review', pull: await getPendingSharedPullState(local, 'manual-pull') };
       }

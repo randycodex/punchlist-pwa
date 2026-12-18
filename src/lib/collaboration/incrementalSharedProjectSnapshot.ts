@@ -109,7 +109,11 @@ export async function getIncrementalSharedProjectSnapshot(local: Project): Promi
 
 // Only use this candidate through the guarded merge. Local rows without a
 // newer team version may still contain work that has never been uploaded.
-export async function readTeamRevisionsForMerge(local: Project, forceRead = new Set<string>()) {
+export async function readTeamRevisionsForMerge(
+  local: Project,
+  forceRead = new Set<string>(),
+  loadLocalAreas?: (ids: Set<string>) => Promise<Project>
+) {
   if (!local.sharedProjectId || local.deletedAt || !local.sharedSnapshotPublishedAt) return null;
   const localBaseline = local.sharedBaselinePublishedAt;
   const supabase = getCollaborationSupabaseClient();
@@ -161,7 +165,8 @@ export async function readTeamRevisionsForMerge(local: Project, forceRead = new 
     })),
   }]));
   const drawings = new Map((local.facadeElevationDrawings ?? []).map((drawing) => [drawing.id, drawing]));
-  const parsedAreas = await parseSharedProjectAreaSnapshots(rows, local.id, local.sharedProjectId, local);
+  const reviewSource = loadLocalAreas ? await loadLocalAreas(new Set(rows.map(row => row.area_id))) : local;
+  const parsedAreas = await parseSharedProjectAreaSnapshots(rows, local.id, local.sharedProjectId, reviewSource);
   for (const parsed of parsedAreas) {
     areas.set(parsed.area.id, parsed.area);
     parsed.drawings.forEach((drawing) => {
@@ -180,5 +185,5 @@ export async function readTeamRevisionsForMerge(local: Project, forceRead = new 
     facadeElevationDrawings: drawings.size ? [...drawings.values()] : undefined,
     sharedSnapshotPublishedAt: new Date(publishedAt) };
   if (metadata) project = applySharedProjectMetadataSnapshot(project, metadata);
-  return { project, publishedAt };
+  return { project, publishedAt, reviewSource };
 }

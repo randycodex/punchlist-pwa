@@ -19,6 +19,7 @@ vi.mock('@/features/sync/refreshSharedProject', () => ({ refreshSharedProject: m
 vi.mock('@/lib/db', () => ({
   getAllProjects: mocks.getAllProjects,
   getProject: mocks.getProject,
+  getProjectForTeamReview: mocks.getProjectMetadata,
   getProjectMetadata: mocks.getProjectMetadata,
   getPendingSharedAreaSyncsForProject: mocks.getPendingAreas,
   getPendingSharedProjectMetadataSyncForProject: mocks.getPendingMetadata,

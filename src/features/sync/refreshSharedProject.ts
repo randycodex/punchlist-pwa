@@ -1,5 +1,5 @@
 import {
-  captureLocalProjectSaveToken, getProject, getProjectMetadata,
+  captureLocalProjectSaveToken, getProjectForTeamReview, getProjectMetadata,
   getPendingSharedAreaSyncsForProject, getPendingSharedProjectMetadataSyncForProject,
   saveDownloadedProjectIfUnchanged,
 } from '@/lib/db';
@@ -25,11 +25,11 @@ export async function refreshSharedProject(
     hasProjectCaptureDrafts(projectId),
   ]);
   if (pendingAreas.length || pendingMetadata || drafts) return 'review';
-  const project = await getProject(projectId);
+  const project = await getProjectForTeamReview(projectId);
   if (!project || project.sharedProjectId !== metadata.sharedProjectId || project.deletedAt || !canApply()) return 'deferred';
   const pull = await getPendingSharedPullState(project, 'manual-pull');
   if (pull.hasNewerLocalChanges || pull.conflictingAreaNames.length
     || pull.preservedLocalAreaCount || pull.preservedLocalProjectMetadata) return 'review';
-  return await saveDownloadedProjectIfUnchanged(pull.resolutionProject, sourceToken, { canApply })
+  return await saveDownloadedProjectIfUnchanged(pull.resolutionProject, sourceToken, { canApply, teamPull: true })
     ? 'updated' : 'deferred';
 }

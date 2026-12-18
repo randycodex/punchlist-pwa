@@ -25,7 +25,7 @@ function getProjectCacheVersion(project: Project) {
   ]);
 }
 
-function cloneProjectPreview(project: Project): Project {
+export function cloneProjectPreview(project: Project): Project {
   return {
     ...project,
     facadeElevationDrawings: project.facadeElevationDrawings?.map((drawing) => ({ ...drawing })),

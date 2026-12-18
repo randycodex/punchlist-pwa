@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createProject, createArea, createLocation, createItem, createCheckpoint, createPhotoAttachment,
-  getProject, getPendingSharedAreaSyncsForProject, recordPendingSharedAreaSyncFailure,
+  getProject, getProjectForTeamReview, getPendingSharedAreaSyncsForProject, recordPendingSharedAreaSyncFailure,
   saveProject, saveReviewedSharedProject, listSharedProjectRecoveries, getSharedProjectRecoveryProject,
   resumeReviewedPendingSharedAreaSyncs, saveAreaNotes, saveProjectPreserveTimestamps,
 } from '@/lib/db';
@@ -131,7 +131,7 @@ describe('two-device conflict review', () => {
       };
       return query;
     });
-    const source = (await getProject(phone.id))!;
+    const source = (await getProjectForTeamReview(phone.id))!;
     const pull = await getPendingSharedPullState(source, 'manual-pull');
     expect(issues(pull.resolutionProject.areas)).toBe(26);
     expect(formatPendingSharedPullMessage(pull)).toContain('Janitor issues: 26 on this device → 26 after applying');
@@ -170,6 +170,69 @@ describe('two-device conflict review', () => {
       { areaId: local.areas[0].id, baseVersion: 2, blockedByConflict: true, readyAfterConflictReview: true },
     ]);
     expect(await resumeReviewedPendingSharedAreaSyncs(local.id)).toBe(1);
+  });
+
+  it('applies a conflict without opening or rewriting unrelated Safari photos', async () => {
+    const { local } = await fixture();
+    const unchanged = createArea(local.id, 'Unchanged', 2, { areaTypeKey: 'janitor' });
+    const room = createLocation(unchanged.id, 'Room', 0);
+    const item = createItem(room.id, 'Wall', 0);
+    for (let i = 0; i < 631; i++) {
+      const point = createCheckpoint(item.id, 'Point ' + i, i);
+      point.updatedAt = local.sharedBaselinePublishedAt!;
+      for (let j = 0; j < 3; j++) {
+        const data = 'data:image/jpeg;base64,' + btoa('saved ' + i + '-' + j);
+        point.photos.push(createPhotoAttachment(point.id, data, data));
+      }
+      item.checkpoints.push(point);
+    }
+    room.items.push(item);
+    unchanged.locations.push(room);
+    unchanged.updatedAt = local.sharedBaselinePublishedAt!;
+    local.areas.push(unchanged);
+    vi.stubGlobal('navigator', { userAgent: 'iPhone AppleWebKit Safari', onLine: true });
+    const writes: string[] = [];
+    const partSizes: number[] = [];
+    const put = IDBObjectStore.prototype.put;
+    const add = IDBObjectStore.prototype.add;
+    const read = IDBIndex.prototype.getAll;
+    try {
+      await saveProjectPreserveTimestamps(local);
+      vi.spyOn(IDBIndex.prototype, 'getAll').mockImplementation(function (this: IDBIndex, key, count) {
+        if (this.objectStore.name === 'checkpointMedia') {
+          expect(this.name).toBe('by-project-area');
+          expect(key).toEqual([local.id, local.areas[0].id]);
+        }
+        return read.call(this, key, count);
+      });
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, value, key) {
+        if (this.name === 'checkpointMedia') writes.push(value.checkpointId);
+        return put.call(this, value, key);
+      });
+      vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(function (this: IDBObjectStore, value, key) {
+        if (this.name === 'sharedProjectRecovery') partSizes.push(value.mediaRecords.length);
+        return add.call(this, value, key);
+      });
+      const source = (await getProjectForTeamReview(local.id))!;
+      const pull = await getPendingSharedPullState(source, 'manual-pull');
+      expect(checkpoint(pull.localProject.areas[0]).photos[0].imageData).toBe('data:image/jpeg;base64,QQ==');
+      expect(checkpoint(pull.resolutionProject.areas[2]).photos[0].imageData).toBe('');
+      expect(await saveReviewedSharedProject(pull.resolutionProject, pull.localProject, pull.preservedLocalAreaIds, false)).toBe(true);
+      expect(writes).toEqual([checkpoint(local.areas[0]).id]);
+      expect(Math.max(...partSizes)).toBeLessThanOrEqual(8);
+      expect(partSizes.reduce((a, b) => a + b, 0)).toBe(632);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+    const [backup] = await listSharedProjectRecoveries(local.sharedProjectId!);
+    const restored = (await getSharedProjectRecoveryProject(backup.id))!;
+    const saved = (await getProject(local.id))!;
+    expect(restored.areas[2]).toEqual(unchanged);
+    expect(saved.areas[2]).toEqual(unchanged);
+    expect(checkpoint(restored.areas[0]).photos).toHaveLength(1);
+    expect(checkpoint(saved.areas[0]).photos).toHaveLength(2);
+    expect(await getPendingSharedAreaSyncsForProject(local.id)).toHaveLength(1);
   });
 
   it('rejects late edits and leaves both versions available', async () => {

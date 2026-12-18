@@ -130,7 +130,15 @@ export interface SharedProjectRecoveryMetadata {
   lastError: string | null;
 }
 
+interface RecoveryMediaPart {
+  id: string;
+  localProjectId: string;
+  recoveryId: string;
+  mediaRecords: CheckpointMediaRecord[];
+}
+
 interface SharedProjectRecoveryRecord {
+  mediaPartCount?: number;
   id: string;
   localProjectId: string;
   project: Project;
@@ -185,7 +193,7 @@ interface PunchListDB extends DBSchema {
   };
   sharedProjectRecovery: {
     key: string;
-    value: SharedProjectRecoveryRecord;
+    value: SharedProjectRecoveryRecord | RecoveryMediaPart;
     indexes: { 'by-local-project': string };
   };
   sharedProjectRecoveryMetadata: {
@@ -487,6 +495,15 @@ function compactMediaRecord(record: CheckpointMediaRecord): CheckpointMediaRecor
   };
 }
 
+// Bound concurrent Blob conversions, including when opening an older full backup.
+async function mapMediaInBatches<T, R>(items: T[], read: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let i = 0; i < items.length; i += 4) {
+    results.push(...await Promise.all(items.slice(i, i + 4).map(read)));
+  }
+  return results;
+}
+
 async function hydrateMediaRecord(record: CheckpointMediaRecord, unreadable?: UnreadableAttachment[]) {
   async function read(payload: string | Blob | undefined, id: string, kind: UnreadableAttachment['kind']) {
     try { return await storedPayloadToDataUrl(payload); }
@@ -499,15 +516,15 @@ async function hydrateMediaRecord(record: CheckpointMediaRecord, unreadable?: Un
     }
   }
   return {
-    photos: await Promise.all(record.photos.map(async (photo): Promise<PhotoAttachment> => ({
+    photos: await mapMediaInBatches(record.photos, async (photo): Promise<PhotoAttachment> => ({
       ...photo,
       imageData: (await read(photo.imageData, photo.id, 'photo')) ?? '',
       thumbnail: await read(photo.thumbnail, photo.id, 'thumbnail'),
-    }))),
-    files: await Promise.all(record.files.map(async (file): Promise<FileAttachment> => ({
+    })),
+    files: await mapMediaInBatches(record.files, async (file): Promise<FileAttachment> => ({
       ...file,
       data: (await read(file.data, file.id, 'file')) ?? '',
-    }))),
+    })),
   };
 }
 
@@ -521,8 +538,8 @@ async function hydrateProjectMedia(
     return project;
   }
 
-  const hydratedMediaRecords = await Promise.all(
-    mediaRecords.map(async (record) => [record.checkpointId, await hydrateMediaRecord(record, unreadable)] as const)
+  const hydratedMediaRecords = await mapMediaInBatches(mediaRecords,
+    async (record) => [record.checkpointId, await hydrateMediaRecord(record, unreadable)] as const
   );
   const mediaByCheckpoint = new Map(hydratedMediaRecords);
 
@@ -875,7 +892,8 @@ export async function getLocalAttachmentRecoveryCopies(projectId: string, canApp
   const recoveryIds = await db.getAllKeysFromIndex('sharedProjectRecovery', 'by-local-project', projectId);
   for (const recoveryId of recoveryIds) {
     if (!canApply()) return undefined;
-    const recovery = await db.get('sharedProjectRecovery', recoveryId);
+    if (recoveryId.includes(':media:')) continue;
+    const recovery = await readRecoveryWithMedia(db, recoveryId);
     if (!recovery || recovery.project.sharedProjectId !== source.sharedProjectId) continue;
     const inline = recovery.project.areas.filter((area) => !areaId || area.id === areaId).flatMap((area) =>
       area.locations.flatMap((room) => room.items.flatMap((item) => item.checkpoints.map((checkpoint) => ({
@@ -985,6 +1003,40 @@ export async function restoreUnreadableAttachments(
 
 export async function getProject(id: string): Promise<Project | undefined> {
   return readProjectWithRetry(id);
+}
+
+/** Start a review with saved metadata, drawings and any legacy inline bytes.
+ * Separate checkpoint payloads are opened only for incoming area revisions. */
+export async function getProjectForTeamReview(id: string) {
+  const db = await getDB();
+  const project = await db.get('projects', id);
+  if (!project) return undefined;
+  return hydrateProjectElevationDrawings(applyCheckpointRules(project), await readProjectDrawingRecords(db, id));
+}
+
+export async function hydrateTeamReviewAreas(project: Project, ids?: Set<string>): Promise<Project> {
+  const areas = [...project.areas];
+  const db = await getDB();
+  for (const [index, area] of areas.entries()) {
+    if (ids && !ids.has(area.id)) continue;
+    if (!area.locations.some(room => room.items.some(item => item.checkpoints.some(point =>
+      point.photos.some(photo => !photo.imageData) || point.files?.some(file => !file.data))))) continue;
+    try {
+      const media = await readProjectMediaRecords(db, project.id, area.id);
+      const hydrated = await hydrateProjectMedia({ ...project, areas: [area] }, media);
+      areas[index] = hydrated.areas[0];
+    } catch (error) {
+      if (!isMissingLocalObjectError(error)) throw error;
+      // Retain the existing WebKit retry and local attachment recovery path.
+      const retried = await readProjectWithRetry(project.id, area.id);
+      const recovered = retried?.areas.find(entry => entry.id === area.id);
+      if (!retried || !recovered || projectMetadataSignature(retried) !== projectMetadataSignature(project)) {
+        throw new Error('Local work changed. Reopen the project to review the latest changes.');
+      }
+      areas[index] = recovered;
+    }
+  }
+  return { ...project, areas };
 }
 
 export async function getProjectForArea(id: string, areaId: string): Promise<Project | undefined> {
@@ -1441,10 +1493,10 @@ export async function appendDownloadedAreas(
 }
 
 /** Apply downloaded data only if no local project write changed its source. */
-export async function saveDownloadedProjectIfUnchanged(project: Project, expectedToken: string | null, options: { resetSharedQueues?: boolean; captureRecovery?: boolean; canApply?: () => boolean } = {}): Promise<boolean> {
+export async function saveDownloadedProjectIfUnchanged(project: Project, expectedToken: string | null, options: { teamPull?: boolean; resetSharedQueues?: boolean; captureRecovery?: boolean; canApply?: () => boolean } = {}): Promise<boolean> {
   const saved = await runLocalPersistence(async () => {
     if (await hasProjectCaptureDrafts(project.id) || options.canApply?.() === false) return false;
-    return saveProjectInternal(project, { touch: false, expectedToken, resetSharedQueues: options.resetSharedQueues, captureRecovery: options.captureRecovery });
+    return saveProjectInternal(project, { touch: false, expectedToken, teamPull: options.teamPull, resetSharedQueues: options.resetSharedQueues, captureRecovery: options.captureRecovery });
   });
   if (saved && options.resetSharedQueues) reportSharedSyncQueueChanged();
   return saved;
@@ -1484,12 +1536,26 @@ export async function getSharedProjectRecoveryMetadata(id: string): Promise<Shar
 export async function getSharedProjectRecoveryPreview(id: string): Promise<Project | undefined> {
   const db = await getDB();
   const record = await db.get('sharedProjectRecovery', id);
-  return record ? applyCheckpointRules(cloneProjectWithoutMediaPayload(record.project)) : undefined;
+  return record && 'project' in record ? applyCheckpointRules(cloneProjectWithoutMediaPayload(record.project)) : undefined;
+}
+
+// Older backups keep all bytes on the parent record. Parts use the same project
+// index so the existing permanent-deletion transaction covers the entire copy.
+async function readRecoveryWithMedia(db: IDBPDatabase<PunchListDB>, id: string) {
+  const record = await db.get('sharedProjectRecovery', id);
+  if (!record || !('project' in record)) return undefined;
+  for (let index = 0; index < (record.mediaPartCount ?? 0); index++) {
+    const part = await db.get('sharedProjectRecovery', `${id}:media:${index}`);
+    if (!part || !('recoveryId' in part) || part.recoveryId !== id || part.localProjectId !== record.localProjectId) {
+      throw new Error('The saved device copy is incomplete. Your current project was kept.');
+    }
+    record.mediaRecords.push(...part.mediaRecords);
+  }
+  return record;
 }
 
 export async function getSharedProjectRecoveryProject(id: string): Promise<Project | undefined> {
-  const db = await getDB();
-  const record = await db.get('sharedProjectRecovery', id);
+  const record = await readRecoveryWithMedia(await getDB(), id);
   if (!record) return undefined;
   assertRecoveryMediaPresent(record.project, record.mediaRecords, record.elevationDrawingRecords);
   return hydrateProjectElevationDrawings(
@@ -1531,30 +1597,48 @@ export async function recordSharedProjectRecoveryBackupFailure(id: string, lastE
   });
 }
 
-function assertRecoveryMediaPresent(project: Project, mediaRecords: CheckpointMediaRecord[], drawings: ElevationDrawingRecord[]) {
-  const hasBytes = (payload: string | Blob | undefined) => typeof payload === 'string' ? payload.length > 0 : Boolean(payload?.size);
-  const mediaByCheckpoint = new Map(mediaRecords.map((record) => [record.checkpointId, record]));
+function hasBytes(payload: string | Blob | undefined) {
+  return typeof payload === 'string' ? payload.length > 0 : Boolean(payload?.size);
+}
+
+function assertCheckpointMediaPresent(checkpoint: CheckpointMediaRecord, saved?: CheckpointMediaRecord) {
+  for (const photo of checkpoint.photos) {
+    const retained = saved?.photos.find(entry => entry.id === photo.id);
+    if (!hasBytes(retained?.imageData) && !hasBytes(photo.imageData)) {
+      throw new Error('A saved photo is unavailable on this device. Your current project was kept.');
+    }
+  }
+  for (const file of checkpoint.files) {
+    const retained = saved?.files.find(entry => entry.id === file.id);
+    if (!hasBytes(retained?.data) && !hasBytes(file.data)) {
+      throw new Error('A saved file is unavailable on this device. Your current project was kept.');
+    }
+  }
+}
+
+function* projectMediaRecords(project: Project): Generator<CheckpointMediaRecord> {
   for (const area of project.areas) {
-    for (const location of area.locations) {
-      for (const item of location.items) {
-        for (const checkpoint of item.checkpoints) {
-          const saved = mediaByCheckpoint.get(checkpoint.id);
-          for (const photo of checkpoint.photos) {
-            const retained = saved?.photos.find((entry) => entry.id === photo.id);
-            if (!hasBytes(retained?.imageData) && !hasBytes(photo.imageData)) {
-              throw new Error('A saved photo is unavailable on this device. Your current project was kept.');
-            }
-          }
-          for (const file of checkpoint.files ?? []) {
-            const retained = saved?.files.find((entry) => entry.id === file.id);
-            if (!hasBytes(retained?.data) && !hasBytes(file.data)) {
-              throw new Error('A saved file is unavailable on this device. Your current project was kept.');
-            }
+    for (const room of area.locations) {
+      for (const item of room.items) {
+        for (const point of item.checkpoints) {
+          if (point.photos.length || point.files?.length) {
+            yield { checkpointId: point.id, areaId: area.id, projectId: project.id, photos: point.photos, files: point.files ?? [] };
           }
         }
       }
     }
   }
+}
+
+function assertRecoveryMediaPresent(project: Project, mediaRecords: CheckpointMediaRecord[], drawings: ElevationDrawingRecord[]) {
+  const mediaByCheckpoint = new Map(mediaRecords.map(record => [record.checkpointId, record]));
+  for (const checkpoint of projectMediaRecords(project)) {
+    assertCheckpointMediaPresent(checkpoint, mediaByCheckpoint.get(checkpoint.checkpointId));
+  }
+  assertDrawingsPresent(project, drawings);
+}
+
+function assertDrawingsPresent(project: Project, drawings: ElevationDrawingRecord[]) {
   const drawingsById = new Map(drawings.map((record) => [record.id, record]));
   for (const drawing of project.facadeElevationDrawings ?? []) {
     if (!hasBytes(drawingsById.get(drawing.id)?.dataUrl) && !hasBytes(drawing.dataUrl)) {
@@ -1646,18 +1730,81 @@ export async function saveCheckpointInspectionChange(
   }, `checkpoint:${projectId}:${checkpointId}`);
 }
 
-async function saveProjectInternal(project: Project, options: { touch: boolean; areaIds?: Iterable<string>; reconnectSource?: Project; reconnectMetadata?: boolean; expectedToken?: string | null; resetSharedQueues?: boolean; reviewedSource?: Project; reviewedAreaIds?: string[]; reviewedMetadata?: boolean; captureRecovery?: boolean }): Promise<boolean> {
+// Compare payload references after filling in the local-only placeholders.
+// Never treat matching IDs alone as proof that attachment bytes are identical.
+function unchangedMedia(next: CheckpointMediaRecord, saved: CheckpointMediaRecord) {
+  if (next.areaId !== saved.areaId || next.photos.length !== saved.photos.length || next.files.length !== saved.files.length) return false;
+  return next.photos.every(({ imageData, thumbnail, ...metadata }, i) => {
+    const { imageData: prior, thumbnail: preview, ...original } = saved.photos[i];
+    return imageData === prior && thumbnail === preview && JSON.stringify(metadata) === JSON.stringify(original);
+  }) && next.files.every(({ data, ...metadata }, i) => {
+    const { data: prior, ...original } = saved.files[i];
+    return data === prior && JSON.stringify(metadata) === JSON.stringify(original);
+  });
+}
+
+async function saveProjectInternal(project: Project, options: { touch: boolean; teamPull?: boolean; areaIds?: Iterable<string>; reconnectSource?: Project; reconnectMetadata?: boolean; expectedToken?: string | null; resetSharedQueues?: boolean; reviewedSource?: Project; reviewedAreaIds?: string[]; reviewedMetadata?: boolean; captureRecovery?: boolean }): Promise<boolean> {
   const db = await getDB();
   if (options.touch) {
     project.updatedAt = new Date();
   }
   const { storedProject, mediaRecords, elevationDrawingRecords } = serializeProjectForStorage(project);
-  const compactMediaRecords = mediaRecords.map(compactMediaRecord);
+  const compactMediaRecords = options.reviewedSource || options.teamPull || options.captureRecovery
+    ? undefined : mediaRecords.map(compactMediaRecord);
   const tx = db.transaction(['projects', 'checkpointMedia', 'elevationDrawings', 'syncMetadata', 'sharedAreaSyncQueue', 'sharedProjectMetadataSyncQueue', 'sharedProjectRecovery', 'sharedProjectRecoveryMetadata'], 'readwrite');
   const projectStore = tx.objectStore('projects');
   const mediaStore = tx.objectStore('checkpointMedia');
   const drawingStore = tx.objectStore('elevationDrawings');
 
+  // Safari stores photo data as strings. Never clone a whole project's strings
+  // into one IndexedDB request. Only await requests on this transaction so the
+  // recovery, incoming changes and queue updates commit or roll back together.
+  async function applyTeamMedia(source?: Project, recoveryId?: string) {
+    const keys = await mediaStore.index('by-project').getAllKeys(project.id);
+    const prior = source ? [...projectMediaRecords(source)] : [];
+    const original = new Map(prior.map(row => [row.checkpointId, row]));
+    const incoming = new Map(mediaRecords.map(row => [row.checkpointId, row]));
+    if (original.size !== prior.length || incoming.size !== mediaRecords.length) {
+      throw new Error('Two checkpoints share an attachment key. Your current project was kept.');
+    }
+    const batchSize = 8;
+    const inline: CheckpointMediaRecord[] = [];
+    let mediaPartCount = 0;
+    for (let offset = 0; offset < keys.length; offset += batchSize) {
+      const batch = await Promise.all(keys.slice(offset, offset + batchSize).map(key => mediaStore.get(key)));
+      const records = batch.filter((row): row is CheckpointMediaRecord => Boolean(row));
+      if (records.length !== batch.length) throw new Error('Could not read saved attachments. Your current project was kept.');
+      if (recoveryId) {
+        if (keys.length <= batchSize) inline.push(...records);
+        else await tx.objectStore('sharedProjectRecovery').add({
+          id: `${recoveryId}:media:${mediaPartCount++}`, localProjectId: project.id, recoveryId, mediaRecords: records,
+        });
+      }
+      await Promise.all(records.map(async saved => {
+        const id = saved.checkpointId;
+        const before = original.get(id);
+        if (before) assertCheckpointMediaPresent(before, saved);
+        original.delete(id);
+        const row = incoming.get(id);
+        if (!row) return mediaStore.delete([project.id, id]);
+        incoming.delete(id);
+        const next = preserveExistingMediaPayloads(row, saved);
+        assertCheckpointMediaPresent(next);
+        if (!unchangedMedia(next, saved)) {
+          await mediaStore.put(preserveExistingMediaPayloads(compactMediaRecord(row), saved));
+        }
+      }));
+    }
+    // Any source checkpoint without a separate record must have inline bytes.
+    for (const row of original.values()) assertCheckpointMediaPresent(row);
+    for (const row of incoming.values()) {
+      assertCheckpointMediaPresent(row);
+      await mediaStore.put(compactMediaRecord(row));
+    }
+    return { mediaRecords: inline, mediaPartCount };
+  }
+
+  let existingDrawingRecords: ElevationDrawingRecord[] | undefined;
   try {
     const sourceToCheck = options.reviewedSource ?? options.reconnectSource;
     if (sourceToCheck) {
@@ -1680,16 +1827,14 @@ async function saveProjectInternal(project: Project, options: { touch: boolean; 
       if (!source?.sharedProjectId || source.sharedProjectId !== project.sharedProjectId) {
         throw new Error('The local project no longer matches the team link. Your current project was kept.');
       }
-      const sourceMedia = await mediaStore.index('by-project').getAll(project.id);
-      const sourceDrawings = await drawingStore.index('by-project').getAll(project.id);
-      assertRecoveryMediaPresent(source, sourceMedia, sourceDrawings);
+      existingDrawingRecords = await drawingStore.index('by-project').getAll(project.id);
+      assertDrawingsPresent(source, existingDrawingRecords);
       const capturedAt = new Date();
       const recoveryId = uuidv4();
-      // Copy exact stored bytes before any replacement, within this transaction.
-      // A quota error rolls back both the recovery and the applied team updates.
+      const recoveryMedia = await applyTeamMedia(source, recoveryId);
       await tx.objectStore('sharedProjectRecovery').add({
         id: recoveryId, localProjectId: source.id, project: source,
-        mediaRecords: sourceMedia, elevationDrawingRecords: sourceDrawings,
+        ...recoveryMedia, elevationDrawingRecords: existingDrawingRecords,
         areaSyncRecords: await tx.objectStore('sharedAreaSyncQueue').index('by-local-project').getAll(source.id),
         metadataSyncRecords: await tx.objectStore('sharedProjectMetadataSyncQueue').index('by-local-project').getAll(source.id),
       });
@@ -1753,23 +1898,25 @@ async function saveProjectInternal(project: Project, options: { touch: boolean; 
       }
     }
 
-    const existingMediaRecords = await mediaStore.index('by-project').getAll(project.id);
-    const existingMediaByCheckpoint = new Map(
-      existingMediaRecords.map((record) => [record.checkpointId, record])
-    );
-    const nextCheckpointIds = new Set(mediaRecords.map((record) => record.checkpointId));
+    if (compactMediaRecords) {
+      const existingMediaRecords = await mediaStore.index('by-project').getAll(project.id);
+      const existingMediaByCheckpoint = new Map(
+        existingMediaRecords.map((record) => [record.checkpointId, record])
+      );
+      const nextCheckpointIds = new Set(mediaRecords.map((record) => record.checkpointId));
+      await Promise.all(
+        existingMediaRecords
+          .filter((record) => !nextCheckpointIds.has(record.checkpointId))
+          .map((record) => mediaStore.delete([project.id, record.checkpointId]))
+      );
+      await Promise.all(compactMediaRecords.map((record) => mediaStore.put(
+        preserveExistingMediaPayloads(record, existingMediaByCheckpoint.get(record.checkpointId))
+      )));
+    } else if (!options.reviewedSource && !options.captureRecovery) {
+      await applyTeamMedia();
+    }
 
-    await Promise.all(
-      existingMediaRecords
-        .filter((record) => !nextCheckpointIds.has(record.checkpointId))
-        .map((record) => mediaStore.delete([project.id, record.checkpointId]))
-    );
-
-    await Promise.all(compactMediaRecords.map((record) => mediaStore.put(
-      preserveExistingMediaPayloads(record, existingMediaByCheckpoint.get(record.checkpointId))
-    )));
-
-    const existingDrawingRecords = await drawingStore.index('by-project').getAll(project.id);
+    existingDrawingRecords ??= await drawingStore.index('by-project').getAll(project.id);
     const existingDrawingById = new Map(existingDrawingRecords.map((record) => [record.id, record]));
     const incomingDrawingPayloadById = new Map(
       elevationDrawingRecords.map((record) => [record.id, record.dataUrl])
